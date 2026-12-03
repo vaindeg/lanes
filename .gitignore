@@ -1,0 +1,7 @@
+build/
+Legacy/
+.DS_Store
+*.tmp
+Vendor/sing-box
+Vendor/sing-box.official*
+Vendor/*.bak

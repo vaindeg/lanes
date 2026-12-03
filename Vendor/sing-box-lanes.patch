@@ -1,0 +1,18 @@
+diff --git a/common/tls/reality_client.go b/common/tls/reality_client.go
+index c280e49..51e6436 100644
+--- a/common/tls/reality_client.go
++++ b/common/tls/reality_client.go
+@@ -156,9 +156,10 @@ func (e *RealityClientConfig) ClientHandshake(ctx context.Context, conn net.Conn
+ 	hello.SessionId = make([]byte, 32)
+ 	copy(hello.Raw[39:], hello.SessionId)
+ 
+-	hello.SessionId[0] = 1
+-	hello.SessionId[1] = 8
+-	hello.SessionId[2] = 2
++	// Lanes: report a current Xray version; panels with minClientVer reject 1.8.x.
++	hello.SessionId[0] = 26
++	hello.SessionId[1] = 7
++	hello.SessionId[2] = 11
+ 	binary.BigEndian.PutUint32(hello.SessionId[4:], uint32(nowTime.Unix()))
+ 	copy(hello.SessionId[8:], e.shortID[:])
+ 	if debug.Enabled {

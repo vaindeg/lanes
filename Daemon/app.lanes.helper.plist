@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>app.lanes.helper</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/Application Support/Lanes/bin/lanes-helper</string>
+        <string>apply</string>
+    </array>
+    <key>WatchPaths</key>
+    <array><string>/Library/Application Support/Lanes/inbox</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>StartInterval</key><integer>30</integer>
+    <key>ThrottleInterval</key><integer>1</integer>
+    <key>Umask</key><integer>63</integer>
+    <key>StandardErrorPath</key><string>/Library/Logs/Lanes/helper.log</string>
+</dict>
+</plist>
