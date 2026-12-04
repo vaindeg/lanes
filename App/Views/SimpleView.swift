@@ -205,7 +205,7 @@ private struct SimpleVPNCard: View {
                         Text(L("не обновилась")).font(Theme.ui(10.5)).foregroundStyle(Theme.danger).lineLimit(1)
                             .help(L(s.lastError ?? ""))
                     } else if !ExitsView.summary(s).isEmpty {
-                        Text(ExitsView.summary(s)).font(Theme.ui(10.5, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(ExitsView.summary(s)).font(Theme.ui(10.5)).foregroundStyle(Theme.text2).lineLimit(1)
                     }
                 }
             }

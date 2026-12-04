@@ -66,6 +66,7 @@ extension L10nTable {
         ("Проверка сертификата выключена: провайдер или сеть могут подменить сервер",
          "Certificate check is off: your ISP or the network can impersonate the server"),
         ("Сертификат не проверяется", "Certificate not checked"),
+        ("Сертификат не проверяется: сервер могут подменить", "Certificate not checked: the server can be impersonated"),
         ("VPN выключен: «Пинг» меряет задержку до сервера (TCP), внешний IP виден при включённом VPN.",
          "VPN is off: “Ping” measures the latency to the server (TCP); the external IP shows while the VPN is on."),
         ("IP появится после проверки при включённом VPN", "The IP appears after a check while the VPN is on"),
@@ -149,6 +150,7 @@ extension L10nTable {
 
         ("Проверка сертификата выключена: провайдер или сеть могут подменить сервер", "证书验证已关闭：运营商或网络可能冒充该服务器"),
         ("Сертификат не проверяется", "未验证证书"),
+        ("Сертификат не проверяется: сервер могут подменить", "未验证证书：服务器可能被冒充"),
         ("VPN выключен: «Пинг» меряет задержку до сервера (TCP), внешний IP виден при включённом VPN.",
          "VPN 已关闭：“Ping”测量到服务器的延迟（TCP），外部 IP 在 VPN 开启时可见。"),
         ("IP появится после проверки при включённом VPN", "VPN 开启并检测后将显示 IP"),

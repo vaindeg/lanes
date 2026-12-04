@@ -60,9 +60,10 @@ struct InsecureCertNote: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: "exclamationmark.shield").font(.system(size: compact ? 9 : 10, weight: .semibold))
-            Text(L(compact ? "Сертификат не проверяется" : Self.text))
+            // The card says it short and whole; the tooltip explains who can pose as the server.
+            Text(L(compact ? "Сертификат не проверяется" : "Сертификат не проверяется: сервер могут подменить"))
                 .font(Theme.ui(compact ? 10 : 10.5, .medium))
-                .lineLimit(compact ? 1 : 2)
+                .lineLimit(compact ? 1 : nil)
                 .fixedSize(horizontal: false, vertical: !compact)
         }
         .foregroundStyle(Theme.warning)
