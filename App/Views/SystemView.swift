@@ -217,7 +217,7 @@ struct SystemView: View {
                         KeyValueRow(key: "Служба Lanes", value: L(model.helperInstalled ? "установлена" : "не установлена"))
                         KeyValueRow(key: "Движок", value: L(model.engineVersion.map { "работает · sing-box \($0)" } ?? (model.desired.engine ? "не отвечает" : "выключен")))
                         KeyValueRow(key: "Последний ответ службы", value: L(model.helperStatus?.message ?? "—"))
-                        KeyValueRow(key: "Применено", value: L(model.helperStatus.map { "ревизия \($0.revision) из \(model.desired.revision)" } ?? "—"))
+                        KeyValueRow(key: "Применено", value: L(model.helperStatus.map { "ревизия \($0.revision) из \(model.desired.revision)" } ?? "—"), divider: false)
                     }
                 }
                 Card(title: "DNS") {
@@ -329,7 +329,8 @@ struct LogView: View {
                                 Spacer()
                             }
                             .padding(.horizontal, 14).frame(minHeight: 32)
-                            .overlay(alignment: .bottom) { Divider1() }
+                            // Between rows only, never under the last one.
+                            .overlay(alignment: .bottom) { if e.id != model.events.last?.id { Divider1() } }
                         }
                         if model.events.isEmpty { EmptyHint(text: "Событий пока нет").padding(14) }
                     }

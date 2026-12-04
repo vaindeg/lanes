@@ -122,7 +122,7 @@ enum ProtectionState: Equatable {
         case .off: return "Lanes не вмешивается в сеть"
         case .blockedByKillSwitch: return "Движок выключен, kill switch не пускает приложения в интернет"
         case .failed(let m): return m
-        case .noHelper: return "Установите службу во вкладке Settings"
+        case .noHelper: return "Установите службу в Настройках"
         }
     }
 }
@@ -545,7 +545,10 @@ final class AppModel {
 
     /// Stored exits, plus the simple mode's own auto group while the helper runs it.
     func exit(_ id: UUID) -> ExitProfile? {
-        plan.exit(id) ?? (id == SimpleMode.groupID ? sentPlan.exit(id) : nil)
+        if let e = plan.exit(id) { return e }
+        guard id == SimpleMode.groupID, var g = sentPlan.exit(id) else { return nil }
+        g.name = L(SimpleMode.groupName)   // shown in the interface language; the helper gets the Russian name
+        return g
     }
 
     func targetName(_ t: RouteTarget) -> String {
@@ -1914,6 +1917,16 @@ enum SimpleMode {
                 i -= 1
             }
         }
+        // Still over (every server is in the group, the group makes one more): the group leaves out its last
+        // servers instead of the whole plan failing in the engine.
+        if p.exits.count > RoutingPlan.maxExits, let g = p.exits.firstIndex(where: { $0.id == groupID }) {
+            var members = p.exits[g].group ?? []
+            while p.exits.count > RoutingPlan.maxExits, members.count > 1 {
+                let id = members.removeLast()
+                p.exits[g].group = members
+                if !p.exits.contains(where: { $0.via == id || ($0.group ?? []).contains(id) }) { p.exits.removeAll { $0.id == id } }
+            }
+        }
         return p
     }
 
@@ -1952,7 +1965,7 @@ extension AppModel {
     /// The simple mode's auto group as it would run (nil without members). Health is kept under `SimpleMode.groupID`.
     var simpleGroupExit: ExitProfile? {
         let m = groupMembers(in: plan, simple)
-        return m.isEmpty ? nil : ExitProfile(id: SimpleMode.groupID, name: SimpleMode.groupName, code: "", group: m)
+        return m.isEmpty ? nil : ExitProfile(id: SimpleMode.groupID, name: L(SimpleMode.groupName), code: "", group: m)
     }
 
     /// A server of a whitelist subscription (by the subscription's or the server's own name).
@@ -1986,7 +1999,7 @@ extension AppModel {
         guard t != simpleTarget || t != simple.target else { return }
         let name: String
         switch t {
-        case .group: name = SimpleMode.groupName
+        case .group: name = L(SimpleMode.groupName)
         case .exit(let id): name = exit(id)?.name ?? "?"
         }
         update("Весь трафик → \(name)", simple: { $0.target = t })

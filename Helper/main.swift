@@ -18,19 +18,33 @@ let encoder: JSONEncoder = {
     return e
 }()
 let lastStatePath = HelperPaths.run + "/last-state.json"
+/// Since when the engine is wanted but not running (kill switch off only), and whether the network was opened.
+let engineDownPath = HelperPaths.run + "/engine-down"
+let engineOpenPath = HelperPaths.run + "/engine-open"
 
 @discardableResult
-func run(_ path: String, _ args: [String]) -> (code: Int32, output: String) {
+/// Runs a tool and waits at most `timeout` seconds: a stuck child (sing-box check reading a FIFO, a hung
+/// networksetup) must never stop the helper from enforcing the kill switch on its next runs.
+func run(_ path: String, _ args: [String], timeout: TimeInterval = 60) -> (code: Int32, output: String) {
+    final class Box: @unchecked Sendable { var data = Data() }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: path)
     p.arguments = args
     let pipe = Pipe()
     p.standardOutput = pipe
     p.standardError = pipe
+    let exited = DispatchSemaphore(value: 0), read = DispatchSemaphore(value: 0), box = Box()
+    p.terminationHandler = { _ in exited.signal() }
     do { try p.run() } catch { return (-1, "\(error)") }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
-    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+    DispatchQueue.global().async { box.data = pipe.fileHandleForReading.readDataToEndOfFile(); read.signal() }
+    if exited.wait(timeout: .now() + timeout) == .timedOut {
+        p.terminate()
+        if exited.wait(timeout: .now() + 2) == .timedOut { kill(p.processIdentifier, SIGKILL); _ = exited.wait(timeout: .now() + 2) }
+        _ = read.wait(timeout: .now() + 1)
+        return (-2, "\((path as NSString).lastPathComponent) не ответил за \(Int(timeout)) с")
+    }
+    _ = read.wait(timeout: .now() + 5)
+    return (p.terminationStatus, String(decoding: box.data, as: UTF8.self))
 }
 
 func clip(_ s: String, _ n: Int = 400) -> String {
@@ -121,7 +135,8 @@ func applyEngine(_ want: Bool, plan: RoutingPlan?) -> (ok: Bool, message: String
     }
     do {
         var config = try SingBoxConfig.build(plan.sanitizedForRoot())
-        config["log"] = ["level": "info", "timestamp": true]
+        // warn, not info: info logs every connection with its site, a browsing history readable on disk.
+        config["log"] = ["level": "warn", "timestamp": true]
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         if fm.contents(atPath: HelperPaths.config) == data {
             if engineRunning() { return (true, "Движок работает") }
@@ -130,7 +145,7 @@ func applyEngine(_ want: Bool, plan: RoutingPlan?) -> (ok: Bool, message: String
         }
         let candidate = HelperPaths.run + "/config.next.json"
         try writeAtomically(data, to: candidate, mode: 0o600)
-        let check = run(HelperPaths.singBox, ["check", "-c", candidate])
+        let check = run(HelperPaths.singBox, ["check", "-c", candidate], timeout: 20)
         guard check.code == 0 else { return (false, "Конфиг отклонён движком: \(clip(check.output, 300))") }
         let wasRunning = engineRunning()
         guard rename(candidate, HelperPaths.config) == 0 else { return (false, "Не удалось записать конфиг") }
@@ -280,22 +295,51 @@ func apply() {
     }
 
     // pf is on whenever the engine runs (macOS has no strict routing) and, with kill switch, also when it does not.
+    // Exception: kill switch off and an engine that stays down (rejected config, crash loop). Then the user's
+    // choice wins and the Mac goes online directly until the engine works again; a short restart stays blocked.
     let wantPF = state.engine || state.killSwitch
+    let mayOpen = state.engine && !state.killSwitch
+    let wasOpen = mayOpen && fm.fileExists(atPath: engineOpenPath)
     var pfOn = false
-    if wantPF {
+    if wantPF && !wasOpen {
         let r = applyPF(true); pfOn = r.ok
         if !r.ok { ok = false; notes.append(r.message) }
     }
-    if plan != nil || !state.engine {
+    if plan != nil || !state.engine || wasOpen {
         // (with an unreadable plan and the engine wanted on, the running engine is left alone above)
         let r = applyEngine(state.engine, plan: plan)
         if !r.ok { ok = false }
         notes.append(r.message)
     }
-    // DNS goes back only when the engine is off on purpose. During a crash pf blocks the router's DNS anyway,
-    // and restoring it would leave the Mac without DNS for up to 30 s after launchd restarts the engine.
-    if state.engine { if engineRunning() { setSystemDNS() } } else { restoreSystemDNS() }
-    if !wantPF { _ = applyPF(false) }
+    var openNow = false
+    if mayOpen && !engineRunning() {
+        let since = (try? fm.attributesOfItem(atPath: engineDownPath)[.creationDate] as? Date) ?? nil
+        if since == nil { try? writeAtomically(Data(), to: engineDownPath, mode: 0o600) }
+        openNow = since.map { Date().timeIntervalSince($0) >= 25 } ?? false
+    } else {
+        _ = try? fm.removeItem(atPath: engineDownPath)
+        _ = try? fm.removeItem(atPath: engineOpenPath)
+    }
+    if openNow {
+        if !fm.fileExists(atPath: engineOpenPath) {
+            log("engine down for 25 s with kill switch off: network opened directly")
+            try? writeAtomically(Data(), to: engineOpenPath, mode: 0o600)
+        }
+        ok = false
+        notes.append("Движок не работает, kill switch выключен: интернет идёт напрямую, без VPN")
+        restoreSystemDNS()
+        _ = applyPF(false); pfOn = false
+    } else {
+        if wasOpen && wantPF {
+            // The engine is back: close the network again.
+            let r = applyPF(true); pfOn = r.ok
+            if !r.ok { ok = false; notes.append(r.message) }
+        }
+        // DNS goes back only when the engine is off on purpose. During a crash pf blocks the router's DNS anyway,
+        // and restoring it would leave the Mac without DNS for up to 30 s after launchd restarts the engine.
+        if state.engine { if engineRunning() { setSystemDNS() } } else { restoreSystemDNS() }
+        if !wantPF { _ = applyPF(false) }
+    }
 
     let status = HelperStatus(revision: state.revision, ok: ok, message: clip(notes.joined(separator: "; ")),
                               engine: state.engine && engineRunning(), killSwitch: pfOn, date: Date(), requested: state)
@@ -307,7 +351,7 @@ func apply() {
     if let data = try? encoder.encode(status) { try? writeAtomically(data, to: HelperPaths.status, mode: 0o644) }
 
     // Right after boot com.apple.pfctl may reload pf behind us; check again a few times instead of waiting 30 s.
-    if wantPF && ProcessInfo.processInfo.systemUptime < 300 {
+    if wantPF && !openNow && ProcessInfo.processInfo.systemUptime < 300 {
         for delay in [3.0, 8.0] {
             Thread.sleep(forTimeInterval: delay)
             if !run("/sbin/pfctl", ["-a", HelperPaths.pfAnchor, "-sr"]).output.contains("block drop out quick all") || !pfEnabled() {

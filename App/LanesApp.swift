@@ -25,17 +25,6 @@ struct LanesApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 880)
-        .commands {
-            // Temporary: lets the owner compare the intro animations and keep one.
-            CommandMenu(L("Заставка")) {
-                ForEach(SplashStyle.allCases, id: \.rawValue) { st in
-                    Button(L(st.title)) {
-                        UserDefaults.standard.set(st.rawValue, forKey: SplashStyle.key)
-                        NotificationCenter.default.post(name: LanesSplashModifier.replay, object: st)
-                    }
-                }
-            }
-        }
 
         MenuBarExtra {
             MenuBarView().environment(model).preferredColorScheme(.dark)

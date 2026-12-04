@@ -345,7 +345,9 @@ struct ServerLink: Codable, Hashable {
         guard !s.password.isEmpty else { throw ParseError.bad("В ссылке Shadowsocks нет пароля") }
         if let raw = a.query["plugin"] {
             // "obfs-local;obfs=http;obfs-host=…" or "v2ray-plugin;tls;host=…;path=…". sing-box runs both itself.
-            let parts = raw.split(separator: ";", maxSplits: 1).map { String($0).trimmingCharacters(in: .whitespaces) }
+            // Kept empty pieces: ";" or ";tls" must fail as an unknown plugin, never crash.
+            let parts = raw.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { String($0).trimmingCharacters(in: .whitespaces) }
             var name = parts[0].lowercased()
             if name == "simple-obfs" || name == "obfs" { name = "obfs-local" }
             guard ssPlugins.contains(name) else { throw ParseError.notSupported("Shadowsocks с плагином «\(parts[0].prefix(40))» не поддерживается") }
@@ -354,9 +356,18 @@ struct ServerLink: Codable, Hashable {
                 throw ParseError.notSupported("v2ray-plugin в режиме QUIC не поддерживается (только WebSocket)")
             }
             s.plugin = name
-            s.pluginOpts = opts.isEmpty ? nil : opts
+            let safe = safePluginOpts(opts)
+            s.pluginOpts = safe.isEmpty ? nil : safe
         }
         return s
+    }
+
+    /// Plugin options without file paths: v2ray-plugin's "cert=<path>" would make root (sing-box) read any file,
+    /// or hang on a FIFO while the helper checks the config. "certRaw=<PEM>" carries the certificate inline instead.
+    static func safePluginOpts(_ opts: String) -> String {
+        opts.split(separator: ";", omittingEmptySubsequences: true)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("cert=") }
+            .joined(separator: ";")
     }
 
     /// "userinfo@host:port…" where userinfo may itself hold "/", "?" and "@": the last "@" followed by a real
@@ -484,7 +495,8 @@ struct ServerLink: Codable, Hashable {
 
     /// "10.0.0.2" → "10.0.0.2/32", "fd00::2" → "fd00::2/128"; a given prefix is kept and checked.
     static func cidr(_ a: String) throws -> String {
-        let parts = a.split(separator: "/", maxSplits: 1).map(String.init)
+        // Empty pieces kept: "/" or "/24" is a bad address, not a crash.
+        let parts = a.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
         let ip = parts[0], v6 = ip.contains(":")
         let maxPrefix = v6 ? 128 : 32
         let ipOK = v6 ? ip.allSatisfy { $0.isHexDigit || $0 == ":" || $0 == "." }

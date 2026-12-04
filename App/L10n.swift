@@ -55,7 +55,9 @@ enum L10n {
 
         func translate(_ ru: String, depth: Int = 0) -> String {
             if let e = exact[ru] { return e }
-            guard depth < 3, ru.unicodeScalars.contains(where: { (0x0400...0x04FF).contains($0.value) }) else { return ru }
+            // Deep enough for messages joined from many pieces, such as a subscription summary with its skipped
+            // servers: each joined piece costs a level, and every level works on shorter text.
+            guard depth < 16, ru.unicodeScalars.contains(where: { (0x0400...0x04FF).contains($0.value) }) else { return ru }
             if depth == 0, let hit = cache.get(ru) { return hit }
             var out = ru
             for t in templates where ru.contains(t.anchor) {
@@ -123,10 +125,10 @@ enum L10n {
     }
 
     /// Russian → English. Keys with "%@" are templates.
-    static let table: [(String, String)] = L10nTable.pairs + L10nTable.vpnPairs + L10nTable.brandPairs + L10nTable.menuPairs + L10nTable.modePairs + L10nTable.migratePairs + L10nTable.updatePairs
+    static let table: [(String, String)] = L10nTable.pairs + L10nTable.vpnPairs + L10nTable.brandPairs + L10nTable.menuPairs + L10nTable.modePairs + L10nTable.migratePairs + L10nTable.updatePairs + L10nTable.errorPairs
 
     /// Russian → Simplified Chinese, parallel to `table` (same keys; see L10nTableZH*.swift).
-    static let zhTable: [(String, String)] = L10nTable.zhPairs + L10nTable.zhVPNPairs + L10nTable.zhBrandPairs + L10nTable.zhMenuPairs + L10nTable.zhModePairs + L10nTable.zhMigratePairs + L10nTable.zhUpdatePairs
+    static let zhTable: [(String, String)] = L10nTable.zhPairs + L10nTable.zhVPNPairs + L10nTable.zhBrandPairs + L10nTable.zhMenuPairs + L10nTable.zhModePairs + L10nTable.zhMigratePairs + L10nTable.zhUpdatePairs + L10nTable.zhErrorPairs
 
     /// What the Chinese translator works from: every key of `table`, in Chinese, or in English while a key has no
     /// Chinese yet.

@@ -39,9 +39,10 @@ launchctl bootout system/app.lanes.engine 2>/dev/null || true
 install -d -o root -g wheel -m 755 "$ROOT" "$ROOT/bin" "$ROOT/status" /Library/Logs/Lanes
 install -d -o root -g wheel -m 700 "$ROOT/run"
 # Logs stay root-owned but admins can read them without sudo (diagnostics from the app).
-for f in /Library/Logs/Lanes/engine.log /Library/Logs/Lanes/helper.log; do
-  touch "$f"; chown root:admin "$f"; chmod 640 "$f"
-done
+# The engine log is root-only and starts empty: versions before 0.7 logged every connection with its site.
+: > /Library/Logs/Lanes/engine.log; chown root:wheel /Library/Logs/Lanes/engine.log; chmod 600 /Library/Logs/Lanes/engine.log
+rm -f /Library/Logs/Lanes/engine.log.1
+touch /Library/Logs/Lanes/helper.log; chown root:admin /Library/Logs/Lanes/helper.log; chmod 640 /Library/Logs/Lanes/helper.log
 chown root:wheel "$ROOT/run" && chmod 700 "$ROOT/run"
 if [[ -L "$ROOT/inbox" ]]; then rm -f "$ROOT/inbox"; fi
 install -d -o "$OWNER" -g staff -m 700 "$ROOT/inbox"

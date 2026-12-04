@@ -399,7 +399,8 @@ enum SingBoxConfig {
             o["password"] = s.password
             if let plugin = s.plugin {
                 o["plugin"] = plugin
-                if let opts = s.pluginOpts { o["plugin_opts"] = opts }
+                // Filtered again here: plans saved before 0.7 may still carry a file path.
+                if let opts = s.pluginOpts.map(ServerLink.safePluginOpts), !opts.isEmpty { o["plugin_opts"] = opts }
             }
             return o
         case .trojan:

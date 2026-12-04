@@ -503,7 +503,7 @@ struct SiteEditor: View {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(invalid.prefix(3).enumerated()), id: \.offset) { _, entry in
                             if case .failure(let problem) = SiteEntry.check(entry) {
-                                Text(problem.message).font(Theme.ui(10)).foregroundStyle(Theme.danger)
+                                Text(L(problem.message)).font(Theme.ui(10)).foregroundStyle(Theme.danger)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }

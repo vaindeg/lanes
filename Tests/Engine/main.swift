@@ -774,6 +774,18 @@ do {
     check(back.exits.map(\.server) == plan.exits.map(\.server), "servers survive encode/decode")
 } catch { check(false, "server config: \(error)") }
 
+// Malformed links must be refused, never crash the app or the root helper.
+for bad in ["ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=;", "ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=;tls",
+            "wireguard://key@203.0.113.91:51820?publickey=k&address=/", "wireguard://key@203.0.113.91:51820?publickey=k&address=/24"] {
+    check((try? ServerLink.parse(bad)) == nil, "refused without a crash: \(bad.prefix(60))")
+}
+
+// v2ray-plugin's cert=<path> never reaches root: sing-box would read that file (or hang on a FIFO).
+if let s = try? ServerLink.parse("ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=v2ray-plugin%3Btls%3Bcert%3D%2Fdev%2Fzero%3Bhost%3Da.example.com") {
+    check(s.pluginOpts == "tls;host=a.example.com", "cert= dropped from plugin options")
+} else { check(false, "v2ray-plugin link with cert= still parses") }
+check(ServerLink.safePluginOpts("tls; CERT=/etc/master.passwd;certRaw=abc") == "tls;certRaw=abc", "cert= dropped, certRaw kept")
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
 

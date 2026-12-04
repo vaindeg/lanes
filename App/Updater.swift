@@ -203,7 +203,7 @@ final class Updater {
             case .badBundle: return L("в архиве нет подходящего Lanes")
             case .translocated: return L("сначала перенесите Lanes в папку «Программы»")
             case .cancelled: return L("отменено")
-            case .failed(let m): return m
+            case .failed(let m): return L(m)  // a tool's last output line, or the exit code
             }
         }
     }
