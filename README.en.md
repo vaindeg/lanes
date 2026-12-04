@@ -5,9 +5,9 @@
 <h1 align="center">Lanes Zero Leak Router</h1>
 
 <p align="center">
-  <b>A VPN router for macOS: its own route for every app and site, and your real IP never leaks.</b><br>
-  System-level kill switch, DNS leak protection, VPN subscriptions, personal servers and proxies.<br>
-  Free and open source.
+  <b>A VPN router for macOS: its own route for every app and site.</b><br>
+  System-level kill switch: your real IP and DNS never leak.<br>
+  VPN subscriptions, personal servers and proxies. Free and open source.
 </p>
 
 <p align="center">
