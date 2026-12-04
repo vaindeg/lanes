@@ -165,7 +165,10 @@ enum SingBoxConfig {
 
         var route: [String: Any] = [
             "auto_detect_interface": true,
-            "default_domain_resolver": ["server": "dns-direct", "strategy": "prefer_ipv4"],
+            // IPv4 only: with prefer_ipv4 the engine also waits for the AAAA answer, and mobile networks (an iPhone
+            // hotspot in Russia, December 2026) drop AAAA queries for many domains: every first visit to a direct site
+            // then hung for the 10 s DNS timeout. Direct traffic always has IPv4; prefer_ipv4 used it anyway.
+            "default_domain_resolver": ["server": "dns-direct", "strategy": "ipv4_only"],
         ]
         switch plan.defaultTarget {
         case .direct: route["final"] = "direct"

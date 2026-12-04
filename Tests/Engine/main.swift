@@ -718,6 +718,8 @@ do {
     check(pso["type"] as? String == "http" && pst["enabled"] as? Bool == true && pst["server_name"] as? String == "proxy.example.com"
           && pst["certificate_public_key_sha256"] as? [String] == [pin], "HTTPS proxy: TLS with the pinned key")
     check(ob(px)["tls"] == nil, "plain proxy has no TLS")
+    let resolver = (c["route"] as? [String: Any])?["default_domain_resolver"] as? [String: Any]
+    check(resolver?["strategy"] as? String == "ipv4_only", "direct lookups ask for IPv4 only (no 10 s wait on dropped AAAA)")
     check(pxs.protocolLine == "HTTPS-прокси", "HTTPS proxy is named so")
     var bad = plan; bad.exits[7].group = [hy.id, px.id]
     check((try? SingBoxConfig.build(bad)) == nil, "proxy still cannot be a group member")
