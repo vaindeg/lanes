@@ -147,6 +147,17 @@ func applyEngine(_ want: Bool, plan: RoutingPlan?) -> (ok: Bool, message: String
 
 func pfEnabled() -> Bool { run("/sbin/pfctl", ["-s", "info"]).output.contains("Status: Enabled") }
 
+/// The gid pf should let out: `_lanes` when it exists and the installed engine plist runs sing-box in it.
+/// Anything else (an install from before the group, a half-done install) keeps the old `user 0` rule:
+/// a group rule the engine doesn't run under would cut it off.
+func engineGroupID() -> gid_t? {
+    guard let gr = getgrnam(HelperPaths.engineGroup) else { return nil }
+    let gid = gr.pointee.gr_gid
+    guard gid != 0, let plist = NSDictionary(contentsOfFile: HelperPaths.enginePlist),
+          plist["GroupName"] as? String == HelperPaths.engineGroup else { return nil }
+    return gid
+}
+
 func applyPF(_ want: Bool) -> (ok: Bool, message: String) {
     let pfctl = "/sbin/pfctl"
     guard want else {
@@ -157,7 +168,7 @@ func applyPF(_ want: Bool) -> (ok: Bool, message: String) {
         _ = try? fm.removeItem(atPath: HelperPaths.pfToken)
         return (true, "Блокировка pf снята")
     }
-    do { try writeAtomically(Data(KillSwitchRules.text().utf8), to: HelperPaths.pfRules, mode: 0o600) }
+    do { try writeAtomically(Data(KillSwitchRules.text(engineGroup: engineGroupID()).utf8), to: HelperPaths.pfRules, mode: 0o600) }
     catch {
         // Disk full: the rules file from the last run is identical text, so loading it still protects.
         guard fm.fileExists(atPath: HelperPaths.pfRules) else { return (false, "Не удалось записать правила pf") }
@@ -208,8 +219,8 @@ func setSystemDNS() {
         let current = run("/usr/sbin/networksetup", ["-getdnsservers", svc]).output.trimmingCharacters(in: .whitespacesAndNewlines)
         if current == SingBoxConfig.tunDNS { continue }
         if !backedUp.contains(svc) {
-            let servers = current.contains(" ") ? "Empty" : current.split(separator: "\n").joined(separator: " ")
-            backup += "\(svc)\t\(servers)\n"
+            // An older version's tunnel address (still set right after an upgrade) is saved as "Empty", never as itself.
+            backup += "\(svc)\t\(SystemDNS.backupValue(current))\n"
             // The backup goes to disk before the service changes: a helper killed mid-loop must not leave DNS
             // pointing into the tunnel with nothing to restore. If it cannot be written, leave this service alone.
             do { try writeAtomically(Data(backup.utf8), to: HelperPaths.dnsBackup, mode: 0o600) } catch { continue }
@@ -222,19 +233,20 @@ func setSystemDNS() {
 
 func restoreSystemDNS() {
     // Any service still pointing into the (stopped) tunnel without a backup line goes back to automatic DNS.
+    // Older versions' tunnel addresses count too: an upgrade may leave one behind.
     let saved = fm.contents(atPath: HelperPaths.dnsBackup).map { String(decoding: $0, as: UTF8.self) } ?? ""
     let backedUp = Set(saved.split(separator: "\n").compactMap { $0.split(separator: "\t").first.map(String.init) })
     var reset = false
     for svc in networkServices() where !backedUp.contains(svc) {
-        let current = run("/usr/sbin/networksetup", ["-getdnsservers", svc]).output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if current == SingBoxConfig.tunDNS { run("/usr/sbin/networksetup", ["-setdnsservers", svc, "Empty"]); reset = true }
+        let current = run("/usr/sbin/networksetup", ["-getdnsservers", svc]).output
+        if SystemDNS.pointsIntoTunnel(current) { run("/usr/sbin/networksetup", ["-setdnsservers", svc, "Empty"]); reset = true }
     }
     guard let data = fm.contents(atPath: HelperPaths.dnsBackup) else { if reset { flushDNS() }; return }
     var failed = ""
     for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
         let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { continue }
-        let r = run("/usr/sbin/networksetup", ["-setdnsservers", parts[0]] + parts[1].split(separator: " ").map(String.init))
+        let r = run("/usr/sbin/networksetup", ["-setdnsservers", parts[0]] + SystemDNS.restoreArguments(parts[1]))
         // A service that was removed meanwhile is gone for good; anything else is retried next run.
         if r.code != 0 && !r.output.contains("not a recognized network service") { failed += line + "\n" }
     }
@@ -333,7 +345,7 @@ case "render" where args.count > 2:
         FileHandle.standardOutput.write(try SingBoxConfig.json(plan.sanitizedForRoot()))
     } catch { log("\(error)"); exit(1) }
 case "pfrules":
-    print(KillSwitchRules.text(), terminator: "")
+    print(KillSwitchRules.text(engineGroup: engineGroupID()), terminator: "")
 default:
     print("usage: lanes-helper apply | render <request.json|plan.json> | pfrules")
     exit(2)

@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
     <key>Label</key><string>app.lanes.engine</string>
+    <!-- Root (the TUN needs it) in its own group: pf lets this group out, not every root process. -->
+    <key>GroupName</key><string>_lanes</string>
     <key>ProgramArguments</key>
     <array>
         <string>/Library/Application Support/Lanes/bin/sing-box</string>

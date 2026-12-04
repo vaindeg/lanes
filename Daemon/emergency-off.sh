@@ -1,8 +1,10 @@
 #!/bin/bash
 # Если сеть пропала и приложение не помогает: снимает блокировку, останавливает движок, возвращает DNS.
-# Запуск: sudo "/Library/Application Support/Lanes/bin/emergency-off.sh"
+# If the network is gone and the app doesn't help: lifts the block, stops the engine, gives DNS back.
+# Запуск / Run: sudo "/Library/Application Support/Lanes/bin/emergency-off.sh"
 # (эта копия работает, даже если Lanes.app уже удалён; такая же лежит внутри приложения)
-[[ $EUID -eq 0 ]] || { echo "Запустите через sudo: sudo \"$0\""; exit 1; }
+# (this copy works even after Lanes.app is deleted; the same one is inside the app)
+[[ $EUID -eq 0 ]] || { echo "Запустите через sudo / Run with sudo: sudo \"$0\""; exit 1; }
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="/Library/Application Support/Lanes"
 REQ="$ROOT/inbox/request.json"
@@ -22,3 +24,4 @@ source "$HERE/restore-common.sh"
 # Let the helper record the new state right away (the app reads it from status.json).
 launchctl kickstart system/app.lanes.helper 2>/dev/null
 echo "Блокировка снята, движок остановлен, DNS возвращён. Сеть работает напрямую."
+echo "Block lifted, engine stopped, DNS restored. The network works directly."
