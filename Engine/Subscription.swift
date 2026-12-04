@@ -22,6 +22,9 @@ enum Subscription {
         var notices: [String] = []
         /// The body is something else entirely (a web page, a Clash config): what to tell the user.
         var problem: String?
+        /// Seconds between refreshes the panel asks for (`profile-update-interval`, see `parseUpdateInterval`).
+        /// Set by `parse(_:headers:)` only; nil when the panel says nothing.
+        var updateInterval: TimeInterval?
 
         /// Skips grouped by reason, most frequent first: "транспорт xhttp есть только в Xray (3), протокол tuic пока не поддерживается (1)".
         var skipSummary: String {
@@ -66,6 +69,14 @@ enum Subscription {
         var r: Result
         if let decoded = decodeBase64(text), decoded.contains("://") { r = parseLines(stripBOM(decoded)) } else { r = parseLines(text) }
         if r.entries.isEmpty && r.skips.isEmpty { r.problem = bodyProblem(text) }
+        return r
+    }
+
+    /// The body plus what the response headers add (`HTTPURLResponse.allHeaderFields`; names in any case).
+    static func parse(_ data: Data, headers: [AnyHashable: Any]) -> Result {
+        var r = parse(data)
+        let interval = headers.first { ($0.key as? String)?.lowercased() == "profile-update-interval" }?.value
+        r.updateInterval = parseUpdateInterval((interval as? String) ?? (interval as? NSNumber)?.stringValue)
         return r
     }
 
@@ -365,8 +376,16 @@ enum Subscription {
 
 // MARK: - Server identity and device id
 
+// Two layers:
+// - The exact key (`serverKey`, `ServerLink.key`, `ShareLink.key`): every connection detail but the name. Two entries
+//   of one listing with the same exact key are duplicates, and the hashes stored so far (a subscription's listing,
+//   deleted servers) are hashes of it, so it never changes.
+// - The identity (`identityKey`): protocol, credentials, port and transport kind/path, but not the address, SNI,
+//   short id or Reality key, which some panels rotate on every fetch (CDN addresses, random sid/SNI). Panels such as
+//   Marzban give one user the same id on every node, so the identity alone does not tell nodes apart: it is always
+//   paired with the name. See `ShareLink.isSameServer(as:)` and `Subscription.matchIndex(_:in:)`.
 extension Subscription {
-    /// Same server = same address, user, keys and transport (the panel may rename it).
+    /// Exact key: same server = same address, user, keys and transport (the panel may rename it).
     static func serverKey(_ l: VLESSLink) -> String {
         [l.host, String(l.port), l.uuid, l.sni ?? "", l.publicKey ?? "", l.shortID ?? "", transportKey(l.transport)].joined(separator: "|")
     }
@@ -384,6 +403,28 @@ extension Subscription {
     /// The key before transport was part of it: hashes stored back then (deleted servers, listings) still match.
     static func legacyServerKey(_ l: VLESSLink) -> String {
         [l.host, String(l.port), l.uuid, l.sni ?? "", l.publicKey ?? "", l.shortID ?? ""].joined(separator: "|")
+    }
+
+    /// Identity of a VLESS server: user id, port and transport. Address, SNI, short id and Reality key are left out.
+    static func identityKey(_ l: VLESSLink) -> String {
+        ["vless", l.uuid, String(l.port), transportKey(l.transport)].joined(separator: "|")
+    }
+
+    /// Which of `candidates` (the exits a subscription listed before) `l` from a new listing updates in place, nil when
+    /// none: it is a new server. Tried in order: same identity, name and address; same identity and name (new
+    /// address, SNI or short id); same name and address (new credentials, e.g. a reissued user id).
+    /// Candidates already taken should be removed by the caller.
+    static func matchIndex(_ l: ShareLink, in candidates: [ShareLink?]) -> Int? {
+        let id = l.identityKey
+        let tiers: [(ShareLink) -> Bool] = [
+            { $0.identityKey == id && $0.name == l.name && $0.host == l.host },
+            { $0.identityKey == id && $0.name == l.name },
+            { $0.name == l.name && $0.host == l.host },
+        ]
+        for tier in tiers {
+            if let i = candidates.firstIndex(where: { $0.map(tier) ?? false }) { return i }
+        }
+        return nil
     }
 
     static func sha256Hex(_ s: String) -> String {
@@ -414,23 +455,44 @@ extension Subscription {
     /// Byte counts beyond 1 EiB are not real; ignored so later sums can never overflow.
     static let maxBytes: Int64 = 1 << 60
 
-    /// "upload=1; download=2; total=3; expire=1700000000". Values out of sane ranges are dropped.
+    /// "upload=1; download=2; total=3; expire=1700000000". Values out of sane ranges are dropped. Some panels send
+    /// floats ("upload=1.5e9", rounded) and expire in milliseconds (taken as such past 10^11, i.e. after year 5138).
     static func parseUserInfo(_ header: String) -> Usage {
         var u = Usage()
         for part in header.split(separator: ";") {
             let kv = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-            guard kv.count == 2, let v = Int64(kv[1]) else { continue }
+            guard kv.count == 2, var v = number(kv[1]) else { continue }
             let bytes = (0...maxBytes).contains(v) ? v : nil
             switch kv[0] {
             case "upload": u.upload = bytes
             case "download": u.download = bytes
             case "total": u.total = bytes
             // Up to year 2200; 0 means no expiry.
-            case "expire": u.expire = (1...7_258_118_400).contains(v) ? Date(timeIntervalSince1970: TimeInterval(v)) : nil
+            case "expire":
+                if v > 100_000_000_000 { v /= 1000 }
+                u.expire = (1...7_258_118_400).contains(v) ? Date(timeIntervalSince1970: TimeInterval(v)) : nil
             default: break
             }
         }
         return u
+    }
+
+    /// An integer, or a finite float rounded; nil past Int64 or for anything else.
+    static func number(_ s: String) -> Int64? {
+        if let v = Int64(s) { return v }
+        guard s.count <= 64, let d = Double(s), d.isFinite else { return nil }
+        let r = d.rounded()
+        // Double(Int64.max) rounds up to 2^63, which no longer fits.
+        guard r >= -9.2e18 && r <= 9.2e18 else { return nil }
+        return Int64(r)
+    }
+
+    /// The `profile-update-interval` header: hours between refreshes the panel asks for ("24", "12", "0.5").
+    /// In seconds, at least 15 minutes and at most 30 days; nil when missing or not a positive number.
+    static func parseUpdateInterval(_ header: String?) -> TimeInterval? {
+        guard let t = header?.trimmingCharacters(in: .whitespaces), t.count <= 32,
+              let hours = Double(t), hours.isFinite, hours > 0 else { return nil }
+        return min(max(hours * 3600, 15 * 60), 30 * 86400)
     }
 
     /// Upload + download without trapping on overflow.

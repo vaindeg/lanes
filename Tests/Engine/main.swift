@@ -776,15 +776,17 @@ do {
 } catch { check(false, "server config: \(error)") }
 
 // Malformed links must be refused, never crash the app or the root helper.
-for bad in ["ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=;", "ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=;tls",
-            "wireguard://key@203.0.113.91:51820?publickey=k&address=/", "wireguard://key@203.0.113.91:51820?publickey=k&address=/24"] {
+// An empty plugin name reads as no plugin; reaching the check at all means no crash.
+for odd in ["ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=;", "ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=;tls"] {
+    check((try? ServerLink.parse(odd))?.plugin == nil, "empty plugin name ignored without a crash: \(odd.prefix(60))")
+}
+for bad in ["wireguard://key@203.0.113.91:51820?publickey=k&address=/", "wireguard://key@203.0.113.91:51820?publickey=k&address=/24"] {
     check((try? ServerLink.parse(bad)) == nil, "refused without a crash: \(bad.prefix(60))")
 }
 
 // v2ray-plugin's cert=<path> never reaches root: sing-box would read that file (or hang on a FIFO).
-if let s = try? ServerLink.parse("ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=v2ray-plugin%3Btls%3Bcert%3D%2Fdev%2Fzero%3Bhost%3Da.example.com") {
-    check(s.pluginOpts == "tls;host=a.example.com", "cert= dropped from plugin options")
-} else { check(false, "v2ray-plugin link with cert= still parses") }
+check((try? ServerLink.parse("ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=v2ray-plugin%3Btls%3Bcert%3D%2Fdev%2Fzero%3Bhost%3Da.example.com")) == nil,
+      "v2ray-plugin link with cert= refused")
 check(ServerLink.safePluginOpts("tls; CERT=/etc/master.passwd;certRaw=abc") == "tls;certRaw=abc", "cert= dropped, certRaw kept")
 
 // MARK: pre-release audit: DNS leaks, DoH, engine group, CORS, network DNS, Tailscale, addresses
@@ -929,6 +931,101 @@ do {
         }
     } else { print("skip sing-box check: Vendor/sing-box not found") }
 } catch { check(false, "audit config: \(error)") }
+
+// Links and subscriptions (audit)
+do {
+    // Reality keys: other clients' forms rewritten to what sing-box decodes (RawURL, no padding); 31 bytes refused.
+    let keyBytes = Data((200..<232).map { UInt8($0) })
+    let std = keyBytes.base64EncodedString()                       // "+", "/" and "=" padding
+    let raw = std.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    check(VLESSLink.realityKey(std) == raw && VLESSLink.realityKey(pbk + "=") == pbk && VLESSLink.realityKey(pbk) == pbk, "reality key normalised to RawURL")
+    check(VLESSLink.realityKey(String(pbk.dropLast(2))) == nil && VLESSLink.realityKey(pbk + "AA") == nil, "reality key of another size refused")
+    let pct = std.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+    parses("\(base)?security=reality&sni=a.com&pbk=\(pct)", "vless: standard base64 pbk normalised") { $0.publicKey == raw }
+    check(srv("trojan://pw@203.0.113.20:443?security=reality&sni=t.example.com&pbk=\(pct)")?.publicKey == raw, "trojan: standard base64 pbk normalised")
+    fails("\(base)?security=reality&sni=a.com&pbk=\(pbk)&sid=%EF%BC%A1%EF%BC%A2", "full-width hex sid refused") { $0 == .badShortID }
+    var stored = try VLESSLink.parse("\(base)?security=reality&sni=a.com&pbk=\(pbk)")
+    stored.publicKey = pbk + "="
+    check((try? stored.validate()) == nil, "root refuses a padded reality key")
+    let back = try JSONDecoder().decode(VLESSLink.self, from: JSONEncoder().encode(stored))
+    check(back.publicKey == pbk && (try? back.validate()) != nil, "stored padded reality key fixed on load")
+
+    // VMess aes-128-ctr: sing-box refuses it; read as auto (the client picks the cipher, the server follows).
+    var ctr = vmJSON; ctr["scy"] = "aes-128-ctr"
+    let ctrURI = "vmess://" + (try JSONSerialization.data(withJSONObject: ctr)).base64EncodedString()
+    check(!ServerLink.vmessSecurities.contains("aes-128-ctr") && srv(ctrURI)?.method == "auto", "vmess aes-128-ctr read as auto")
+    var ctrStored = srv(vmURI)!; ctrStored.method = "aes-128-ctr"
+    check((try? ctrStored.validate()) == nil, "root refuses vmess aes-128-ctr")
+    check(try JSONDecoder().decode(ServerLink.self, from: JSONEncoder().encode(ctrStored)).method == "auto", "stored aes-128-ctr fixed on load")
+
+    // WireGuard addresses: canonical, checked by inet_pton; odd input no longer crashes.
+    check((try? ServerLink.cidr("01.2.3.4")) == "1.2.3.4/32" && (try? ServerLink.cidr("FD00:0::2/64")) == "fd00::2/64", "wireguard address canonicalised")
+    check(["::::", ":::1", "1.2.3", "10.0.0.256", "/", "/32", "10.0.0.2/", "10.0.0.2/33", "fe80::1%en0", "10.0.0.2/+8"].allSatisfy { (try? ServerLink.cidr($0)) == nil },
+          "bad wireguard addresses refused")
+    let wgEnc = { (s: String) in s.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! }
+    let wgPadded = wgEnc(wgPriv + "=")
+    check(srv("wireguard://\(wgPadded)@203.0.113.94:51820?publickey=\(wgEnc(wgPub))&address=10.0.0.2")?.password == wgPriv, "wireguard key with extra padding rewritten")
+    var wgStored = srv(wgURI)!; wgStored.localAddresses = ["010.66.0.2/32"]
+    check((try? wgStored.validate()) == nil, "root refuses a non-canonical wireguard address")
+    check(try JSONDecoder().decode(ServerLink.self, from: JSONEncoder().encode(wgStored)).localAddresses == ["10.66.0.2/32"], "stored wireguard address fixed on load")
+
+    // Shadowsocks plugins: options rebuilt from what sing-box reads; what it would refuse is refused now.
+    let ssp = { (opts: String) in "ss://\(b64url("aes-256-gcm:pw"))@203.0.113.96:8388?plugin=" + opts.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! }
+    check(srv(ssp(";")).map { $0.plugin == nil } == true, "ss: plugin \";\" alone does not crash")
+    refuses(ssp("obfs-local;obfs=xyz"), "ss: unknown obfs mode refused", "obfs")
+    refuses(ssp("v2ray-plugin;mux=abc"), "ss: bad v2ray-plugin mux refused", "плагина")
+    refuses(ssp("v2ray-plugin;tls;cert=/etc/ssl/a.pem"), "ss: v2ray-plugin cert file refused", "сертификат")
+    check(srv(ssp("obfs-local;obfs=http;;foo;obfs-host=a\\;b"))?.pluginOpts == "obfs=http;obfs-host=a\\;b", "ss: plugin options cleaned, escapes kept")
+    check(srv(ssp("v2ray-plugin;path=/ws%zz;tls"))?.pluginOpts == "tls;path=/ws%25zz", "ss: v2ray-plugin path made URL-safe")
+    let key32 = Data(repeating: 3, count: 32).base64EncodedString()
+    refuses("ss://2022-blake3-chacha20-poly1305:\(wgEnc(key32 + ":" + key32))@203.0.113.61:8388", "ss: 2022 chacha with several keys refused", "AES")
+    check(srv("ss://2022-blake3-aes-128-gcm:\(wgEnc(ss2022Key + "="))@203.0.113.61:8388")?.password == ss2022Key, "ss: 2022 key with extra padding rewritten")
+
+    // Paths sing-box parses as URLs: a stray "%" is escaped; root refuses one that is not.
+    parses("\(base)?type=ws&security=tls&sni=a.com&path=%25zz%2541", "ws path: stray % escaped") { if case .ws(let p, _, _) = $0.transport { return p == "%25zz%41" }; return false }
+    parses("\(base)?type=ws&security=tls&sni=a.com&path=%2Fws%3Fed%3D-5", "negative early data dropped") { $0.transport == .ws(path: "/ws", host: nil, earlyData: nil) }
+    var badPath = try VLESSLink.parse("\(base)?type=httpupgrade&security=tls&sni=a.com&path=%2Fup")
+    badPath.transport = .httpUpgrade(path: "/a%", host: nil)
+    check((try? badPath.validate()) == nil, "root refuses a path sing-box cannot parse")
+    // A VLESS link now gets the same checks as at root while parsing (no control characters).
+    fails("vless://a1b2c3d4-00%00-4000-8000-00000000abcd@1.2.3.4:443?security=tls&sni=a.com", "vless: control character in the user id refused")
+
+    // Identity: what panels rotate (address, SNI, short id) is not part of it; credentials and transport are.
+    let r1 = try ShareLink.parse("vless://\(uuid)@203.0.113.10:443?security=reality&sni=a.example.com&pbk=\(pbk)&sid=01ab#NL")
+    let r2 = try ShareLink.parse("vless://\(uuid)@203.0.113.11:443?security=reality&sni=b.example.com&pbk=\(pbk)&sid=cd02#NL")
+    let de = try ShareLink.parse("vless://\(uuid)@203.0.113.20:443?security=reality&sni=a.example.com&pbk=\(pbk)&sid=01ab#DE")
+    let other = try ShareLink.parse("vless://\(uuid)@203.0.113.10:8443?security=reality&sni=a.example.com&pbk=\(pbk)&sid=01ab#NL")
+    check(r1.key != r2.key && r1.identityKey == r2.identityKey && r1.identityKey != other.identityKey, "identity ignores address/SNI/sid, keeps port")
+    check(r1.isSameServer(as: r2) && !r1.isSameServer(as: de), "same server across rotation; another node with the same user id is not")
+    check(Subscription.matchIndex(r2, in: [de, r1]) == 1 && Subscription.matchIndex(other, in: [de]) == nil, "in-place match picks the right node")
+    let renamedCreds = try ShareLink.parse("vless://b1b2c3d4-0000-4000-8000-00000000abcd@203.0.113.10:443?security=reality&sni=a.example.com&pbk=\(pbk)#NL")
+    check(Subscription.matchIndex(renamedCreds, in: [nil, de, r1]) == 2, "new user id on the same name and address still updates in place")
+    let h1 = try ShareLink.parse(hyURI), h2 = try ShareLink.parse(hyURI.replacingOccurrences(of: "203.0.113.40", with: "203.0.113.41").replacingOccurrences(of: "hy.example.com", with: "hy2.example.com"))
+    check(h1.identityKey == h2.identityKey && h1.isSameServer(as: h2), "hysteria2 identity survives a new address and SNI")
+    check(Set(r1.ignoreHashes).intersection(r2.ignoreHashes).count == 1 && Set(r1.ignoreHashes).isDisjoint(with: de.ignoreHashes), "deleted server stays deleted across rotation, other nodes unaffected")
+    check(r1.keyHashes.contains(Subscription.sha256Hex(r1.key)) && r1.keyHashes.contains(Subscription.sha256Hex(r1.legacyKey)), "key hashes include the stored exact and legacy keys")
+    if case .vless(var padded) = r1 {
+        padded.publicKey = pbk + "="
+        check(r1.keyHashes.contains(Subscription.sha256Hex(Subscription.serverKey(padded))), "key hashes include the old padded-key form")
+    }
+
+    // subscription-userinfo: floats rounded, expire in milliseconds.
+    let f = Subscription.parseUserInfo("upload=1.5e9; download=2048.4; total=1e12; expire=1900000000000")
+    check(f.upload == 1_500_000_000 && f.download == 2048 && f.total == 1_000_000_000_000 && f.expire == Date(timeIntervalSince1970: 1_900_000_000), "usage floats and ms expire")
+    let junk = Subscription.parseUserInfo("upload=nan; download=inf; total=1e30; expire=-5")
+    check(junk.upload == nil && junk.download == nil && junk.total == nil && junk.expire == nil, "usage junk dropped")
+
+    // profile-update-interval (hours) reaches the parse result.
+    check(Subscription.parseUpdateInterval("12") == 43_200 && Subscription.parseUpdateInterval("0.01") == 900
+          && Subscription.parseUpdateInterval("0") == nil && Subscription.parseUpdateInterval("x") == nil && Subscription.parseUpdateInterval(nil) == nil, "update interval parsed and bounded")
+    let withHeader = Subscription.parse(Data(realityURI.utf8), headers: ["Profile-Update-Interval": "6", "Content-Type": "text/plain"])
+    check(withHeader.links.count == 1 && withHeader.updateInterval == 21_600 && Subscription.parse(Data(realityURI.utf8)).updateInterval == nil, "update interval from headers")
+
+    // Limits: the count follows a colon, so no "1 адресов".
+    var big = RoutingPlan()
+    big.sites = [SiteRoute(name: "S", domains: (0...HelperLimits.domainsPerSite).map { "d\($0).example.com" }, target: .direct)]
+    check(HelperLimits.violation(big) == "Слишком много адресов в группе сайтов «S»: \(HelperLimits.domainsPerSite + 1), можно не больше \(HelperLimits.domainsPerSite)", "limit message reads with any count")
+} catch { check(false, "links and subscriptions (audit): \(error)") }
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

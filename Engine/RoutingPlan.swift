@@ -347,14 +347,15 @@ enum HelperLimits {
     static let requestBytes = 900_000
 
     /// What is over a limit (the plan as sent, companions included), nil when it fits.
+    /// Counts follow a colon, so the words never need a plural form ("адресов: 2001", not "2001 адресов").
     static func violation(_ p: RoutingPlan) -> String? {
         if p.apps.count > apps { return "Слишком много правил для приложений: \(p.apps.count), можно не больше \(apps)" }
         if p.sites.count > sites { return "Слишком много групп сайтов: \(p.sites.count), можно не больше \(sites)" }
         if let s = p.sites.first(where: { $0.domains.count > domainsPerSite }) {
-            return "В группе сайтов «\(s.name)» \(s.domains.count) адресов, можно не больше \(domainsPerSite)"
+            return "Слишком много адресов в группе сайтов «\(s.name)»: \(s.domains.count), можно не больше \(domainsPerSite)"
         }
         if let s = p.sites.first(where: { $0.onlyApps.count > onlyApps }) {
-            return "В группе сайтов «\(s.name)» выбрано \(s.onlyApps.count) приложений, можно не больше \(onlyApps)"
+            return "Слишком много приложений выбрано в группе сайтов «\(s.name)»: \(s.onlyApps.count), можно не больше \(onlyApps)"
         }
         return nil
     }

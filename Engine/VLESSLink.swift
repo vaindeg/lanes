@@ -130,10 +130,10 @@ struct VLESSLink: Codable, Hashable {
         var publicKey: String?
         var shortID: String?
         if security == .reality {
-            guard let pbk = value("pbk"), decodedKeyLength(pbk) == 32 else { throw ParseError.missingRealityKey }
+            guard let pbk = value("pbk").flatMap(realityKey) else { throw ParseError.missingRealityKey }
             publicKey = pbk
             if let s = value("sid") {
-                guard s.count <= 16, s.count % 2 == 0, s.allSatisfy(\.isHexDigit) else { throw ParseError.badShortID }
+                guard isShortID(s) else { throw ParseError.badShortID }
                 shortID = s.lowercased()
             }
             guard sni != nil else { throw ParseError.realityNeedsSNI }
@@ -144,15 +144,18 @@ struct VLESSLink: Codable, Hashable {
         }
 
         let isUUID = UUID(uuidString: user) != nil
-        return VLESSLink(
+        let link = VLESSLink(
             uuid: isUUID ? user.lowercased() : user, host: host, port: port,
             name: fragment ?? host,
             security: security, sni: sni,
             fingerprint: security == .none ? nil : fp, publicKey: publicKey, shortID: shortID,
-            flow: flow, transport: transport,
+            flow: flow, transport: transport.normalized,
             alpn: (value("alpn") ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
             allowInsecure: security == .tls && ["1", "true"].contains((value("allowinsecure") ?? value("insecure") ?? "").lowercased())
         )
+        // The checks root runs: a link that would be refused there (control characters, sizes) is refused here.
+        try link.validate()
+        return link
     }
 
     /// Links pasted from HTML or wrapped by messengers. Line breaks are dropped everywhere; spaces are dropped
@@ -178,24 +181,45 @@ struct VLESSLink: Codable, Hashable {
         return (text, name)
     }
 
-    /// "/ws?ed=2048&x=1" → ("/ws?x=1", 2048)
+    /// Early data sizes accepted from links (sing-box takes a uint32; Xray panels send 2048 or so).
+    static let earlyDataRange = 0...65536
+
+    /// "/ws?ed=2048&x=1" → ("/ws?x=1", 2048). An "ed" out of range is dropped (no early data).
     static func splitEarlyData(_ path: String) -> (String, Int?) {
         guard let qi = path.firstIndex(of: "?") else { return (path, nil) }
         let base = String(path[..<qi])
         var early: Int?
         var rest: [Substring] = []
         for pair in path[path.index(after: qi)...].split(separator: "&") {
-            if pair.hasPrefix("ed="), let n = Int(pair.dropFirst(3)) { early = n } else { rest.append(pair) }
+            if pair.hasPrefix("ed=") {
+                if let n = Int(pair.dropFirst(3)), earlyDataRange.contains(n) { early = n }
+            } else { rest.append(pair) }
         }
         return (rest.isEmpty ? base : base + "?" + rest.joined(separator: "&"), early)
     }
 
-    /// Reality public keys are base64url without padding.
+    /// Bytes a base64 key decodes to (either alphabet, padding optional).
     static func decodedKeyLength(_ key: String) -> Int {
         var b = key.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         while b.count % 4 != 0 { b += "=" }
         return Data(base64Encoded: b)?.count ?? 0
     }
+
+    /// A Reality key in the form sing-box reads (RawURL base64, 43 characters): "+", "/" and "=" padding from
+    /// other clients are rewritten. Nil unless it is 32 bytes.
+    static func realityKey(_ raw: String) -> String? {
+        var k = raw.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        while k.hasSuffix("=") { k.removeLast() }
+        guard k.count == 43, k.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
+              decodedKeyLength(k) == 32 else { return nil }
+        return k
+    }
+
+    static func isRealityKey(_ k: String) -> Bool { realityKey(k) == k }
+
+    /// Reality short id: up to 8 bytes of hex, an even number of digits (sing-box decodes it as hex).
+    static func isShortID(_ s: String) -> Bool { s.count <= 16 && s.count % 2 == 0 && s.allSatisfy { $0.isASCII && $0.isHexDigit } }
 
     /// IDN hosts as Go needs them ("пример.рф" → "xn--e1afmkfd.xn--p1ai").
     static func asciiHost(_ s: String) -> String {
@@ -224,5 +248,40 @@ extension VLESSLink {
         transport = try c.decodeIfPresent(Transport.self, forKey: .transport) ?? .tcp
         alpn = try c.decodeIfPresent([String].self, forKey: .alpn) ?? []
         allowInsecure = try c.decodeIfPresent(Bool.self, forKey: .allowInsecure) ?? false
+        // Saved by older builds in forms sing-box refuses: rewritten so the plan applies again.
+        if security == .reality, let k = publicKey, let fixed = Self.realityKey(k) { publicKey = fixed }
+        shortID = shortID?.lowercased()
+        transport = transport.normalized
     }
+}
+
+extension VLESSLink.Transport {
+    /// As sing-box can read it: early data out of range dropped, a "%" that starts no escape in a path written as
+    /// "%25" (sing-box parses WS, HTTP and HTTPUpgrade paths as URLs: "invalid URL escape").
+    var normalized: VLESSLink.Transport {
+        switch self {
+        case let .ws(path, host, early):
+            return .ws(path: Self.cleanPath(path), host: host, earlyData: early.flatMap { VLESSLink.earlyDataRange.contains($0) ? $0 : nil })
+        case let .http(path, hosts): return .http(path: Self.cleanPath(path), hosts: hosts)
+        case let .httpUpgrade(path, host): return .httpUpgrade(path: Self.cleanPath(path), host: host)
+        case .tcp, .grpc: return self
+        }
+    }
+
+    /// "/a%zz%41" → "/a%25zz%41".
+    static func cleanPath(_ p: String) -> String {
+        guard p.contains("%") else { return p }
+        let c = Array(p.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        for (i, u) in c.enumerated() {
+            out.append(u)
+            if u == "%" && !(i + 2 < c.count && isHex(c[i + 1]) && isHex(c[i + 2])) { out.append(contentsOf: "25".unicodeScalars) }
+        }
+        return String(out)
+    }
+
+    static func isHex(_ u: Unicode.Scalar) -> Bool { u.isASCII && Character(u).isHexDigit }
+
+    /// Every path is in the form `normalized` writes.
+    var isNormalized: Bool { self == normalized }
 }
