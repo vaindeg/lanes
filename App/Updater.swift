@@ -33,7 +33,7 @@ final class Updater {
         case failed(String)
     }
 
-    static let repository = "vaindeg/lanes-zero-leak"
+    static let repository = "vaindeg/lanes-zero-leak-router"
     /// Ed25519 public key of the release signer (raw 32 bytes, base64).
     nonisolated static let publicKey = "F7YpCDf1LvYnLfGGl75U2CW3gzlqv72PIFP4kHYlW6Q="
     static let checkEvery: TimeInterval = 6 * 3600

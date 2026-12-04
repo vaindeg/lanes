@@ -6,6 +6,7 @@ struct ModeChooser: View {
     @Environment(AppModel.self) var model
     var onChoose: (AppMode) -> Void
     @State private var hover: AppMode?
+    @AppStorage(Lang.key) private var lang = "ru"
 
     private static let gap: CGFloat = 18
     private static let side: CGFloat = 36
@@ -17,6 +18,8 @@ struct ModeChooser: View {
             let width = min(geo.size.width - Self.side * 2, Self.maxWidth)
             let cardW = (width - Self.gap) / 2
             VStack(spacing: 0) {
+                languagePicker
+                    .padding(.bottom, 26)
                 Text(L("Выберите режим").uppercased())
                     .font(Theme.display(24, .medium)).tracking(2)
                 if !model.legacyNote.isEmpty {
@@ -39,7 +42,7 @@ struct ModeChooser: View {
                 // Both cards as tall as the taller one, so the previews line up.
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 26)
-                Text(L("Режим можно сменить в любой момент в настройках"))
+                Text(L("Язык и режим можно сменить в любой момент в настройках"))
                     .font(Theme.ui(12)).foregroundStyle(Theme.text2)
                     .padding(.top, 20)
                 if let error = model.lastError {
@@ -53,6 +56,32 @@ struct ModeChooser: View {
             // The heading's leading adds air above its caps: a few points up centre the visible group.
             .offset(y: -6)
         }
+    }
+
+    /// The interface language, picked before the mode: the whole screen switches at once (RootView is keyed by it).
+    /// Each name is written in its own language, so it can be found whatever is on.
+    private var languagePicker: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "globe").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text2)
+            HStack(spacing: 2) {
+                ForEach([("ru", "Русский"), ("en", "English"), ("zh", "中文")], id: \.0) { code, name in
+                    Button { lang = code } label: {
+                        Text(name).font(Theme.ui(12, .semibold))
+                            .foregroundStyle(lang == code ? Theme.onAccent : Theme.text2)
+                            .padding(.horizontal, Theme.fieldInset - 2).frame(height: 28)
+                            .background(lang == code ? Theme.accent : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(lang == code ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+        }
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Язык · Language · 语言")
     }
 
     private func title(_ m: AppMode) -> String { m == .simple ? "Обычный" : "Продвинутый" }

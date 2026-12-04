@@ -12,7 +12,7 @@ extension L10nTable {
          "A regular VPN with a free whitelist and no leaks of your real IP."),
         ("Полный контроль: какой IP видит каждый сайт и приложение, весь трафик под контролем. Для опытных пользователей и строгой анонимности.",
          "Full control: which IP every site and app sees, all traffic under control. For experienced users and strict anonymity."),
-        ("Режим можно сменить в любой момент в настройках", "You can change the mode in Settings at any time"),
+        ("Язык и режим можно сменить в любой момент в настройках", "You can change the language and mode in Settings at any time"),
 
         // Settings: mode switch
         ("Режим", "Mode"),
