@@ -181,16 +181,46 @@ enum ModeSample {
         m.setPreview(mode: mode == .simple ? .simple : .advanced, simple: SimpleSettings())
         m.helperInstalled = true
         m.helperStatus = HelperStatus(revision: 0, ok: true, message: "ok", engine: true, killSwitch: true, date: now)
-        m.engineVersion = "1.12"
-        // Fifteen minutes of traffic, two seconds apart, as the dashboard keeps it.
-        m.traffic = stride(from: 900.0, through: 0, by: -2).map { ago in
-            let t = now.timeIntervalSinceReferenceDate - ago
-            var rates: [String: Double] = ["direct": 90_000]
-            for (i, e) in exits.prefix(3).enumerated() {
-                let wave = 0.55 + 0.35 * sin(t / (40 + Double(i) * 17)) + 0.1 * sin(t / 7 + Double(i))
-                rates[e.tag] = [420_000.0, 210_000, 90_000][i] * max(0.05, wave)
-            }
-            return TrafficPoint(date: now.addingTimeInterval(-ago), rates: rates)
+        m.engineVersion = "1.14.7"
+        // Fifteen minutes of traffic, two seconds apart, as the dashboard keeps it. Shaped like real use, from a fixed
+        // seed so every preview looks the same: video fetched in chunks (with a pause), page loads, one download, idle noise.
+        var seed: UInt64 = 0x5EED_1A9E
+        func rnd() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Double(seed >> 11) / Double(UInt64(1) << 53)
+        }
+        let n = 451
+        var series = [[Double]](repeating: [Double](repeating: 0, count: n), count: 4)
+        for k in 0..<n {   // video: a steady stream with buffer refills, paused for a while
+            let f = Double(k) / Double(n)
+            guard !(f > 0.22 && f < 0.34) else { continue }
+            series[0][k] += 240_000 * (0.75 + 0.5 * rnd()) + (k % 6 == 0 ? 160_000 * rnd() : 0)
+        }
+        for _ in 0..<38 {   // page loads: a sharp peak that fades in a few seconds
+            let at = Int(rnd() * Double(n)), peak = 120_000 + rnd() * 380_000
+            for k in 0..<4 where at + k < n { series[1][at + k] += peak * pow(0.42, Double(k)) }
+        }
+        let dl = Int(Double(n) * 0.6)   // one download on the second server
+        for k in 0..<40 where dl + k < n { series[1][dl + k] += 620_000 * min(1, Double(k + 1) / 3) * (0.8 + 0.4 * rnd()) }
+        for _ in 0..<14 {   // background sync on the third
+            let at = Int(rnd() * Double(n)), peak = 40_000 + rnd() * 130_000
+            for k in 0..<3 where at + k < n { series[2][at + k] += peak * pow(0.5, Double(k)) }
+        }
+        for _ in 0..<30 {   // direct sites
+            let at = Int(rnd() * Double(n)), peak = 30_000 + rnd() * 160_000
+            for k in 0..<3 where at + k < n { series[3][at + k] += peak * pow(0.45, Double(k)) }
+        }
+        let idle = [9_000.0, 6_000, 3_000, 14_000]
+        for s in 0..<4 {
+            for k in 0..<n { series[s][k] += idle[s] * (0.3 + rnd()) }
+            // Rates are averaged over a few seconds, as a real meter shows them.
+            for k in 1..<n { series[s][k] = 0.45 * series[s][k] + 0.55 * series[s][k - 1] }
+        }
+        let tags = exits.prefix(3).map(\.tag)
+        m.traffic = (0..<n).map { k in
+            var rates: [String: Double] = ["direct": series[3][k]]
+            for (i, tag) in tags.enumerated() { rates[tag] = series[i][k] }
+            return TrafficPoint(date: now.addingTimeInterval(-Double(n - 1 - k) * 2), rates: rates)
         }
         m.appRates = Dictionary(uniqueKeysWithValues: plan.apps.prefix(4).enumerated().map { i, r in (r.bundlePath, [380_000.0, 120_000, 46_000, 8_000][i]) })
         m.downRate = 520_000

@@ -661,7 +661,8 @@ private struct MenuExitRow: View {
         let e = exit
         let h = model.health[e.id]
         return HStack(spacing: 8) {
-            ExitChip(exit: e, size: 22)
+            // The simple mode's auto group has no country: the group mark, as in the main window (its name gave a flag, «Group» → GR).
+            if e.id == SimpleMode.groupID { GroupGlyph(size: 22) } else { ExitChip(exit: e, size: 22) }
             Text(e.shownName).font(Theme.ui(12, main ? .semibold : .medium)).lineLimit(1)
             if main {
                 Text(L("основной")).font(Theme.ui(10, .semibold)).foregroundStyle(Theme.accent).fixedSize()

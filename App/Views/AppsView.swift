@@ -69,9 +69,9 @@ struct AppsView: View {
                                 .onAppear { defaultLabelWidth = g.size.width }
                                 .onChange(of: g.size.width) { _, w in defaultLabelWidth = w }
                         })
-                    // As wide as the label above it, in either language; a long name truncates inside.
-                    // The field is 28 pt high: sit it on the 30 pt row's bottom, level with the button's bottom edge.
-                    TargetMenu(current: model.plan.defaultTarget, style: .field, width: defaultLabelWidth) { if let t = $0 { model.setDefault(t) } }
+                    // As wide as the label above it, but never too narrow for a country name ("All other apps" is short
+                    // in English). The field is 28 pt high: sit it on the 30 pt row's bottom, level with the button's bottom edge.
+                    TargetMenu(current: model.plan.defaultTarget, style: .field, width: max(defaultLabelWidth, 176)) { if let t = $0 { model.setDefault(t) } }
                         .frame(height: 30, alignment: .bottom)
                         .help(L("Куда идут программы без своего правила. Надёжнее всего: весь трафик через сервер, нужное — напрямую."))
                 }
