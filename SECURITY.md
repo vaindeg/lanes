@@ -5,18 +5,18 @@ Lanes работает со службой root и держит kill switch, п�
 
 ## Supported versions · Поддерживаемые версии
 
-Only the [latest release](https://github.com/vaindeg/lanes-zero-leak/releases/latest) gets fixes. Lanes updates itself, so please check the issue on the latest version first.
+Only the [latest release](https://github.com/vaindeg/lanes-zero-leak-router/releases/latest) gets fixes. Lanes updates itself, so please check the issue on the latest version first.
 
-Исправления выходят только для [последнего релиза](https://github.com/vaindeg/lanes-zero-leak/releases/latest). Lanes обновляется сам, поэтому сначала проверьте проблему на последней версии.
+Исправления выходят только для [последнего релиза](https://github.com/vaindeg/lanes-zero-leak-router/releases/latest). Lanes обновляется сам, поэтому сначала проверьте проблему на последней версии.
 
 ## Reporting a vulnerability · Как сообщить об уязвимости
 
 **Please don't open a public issue for security problems.**
 **Не открывайте публичный issue для уязвимостей.**
 
-Use GitHub's private report instead: [**Report a vulnerability**](https://github.com/vaindeg/lanes-zero-leak/security/advisories/new) (Security tab → Report a vulnerability). Only the maintainer sees it.
+Use GitHub's private report instead: [**Report a vulnerability**](https://github.com/vaindeg/lanes-zero-leak-router/security/advisories/new) (Security tab → Report a vulnerability). Only the maintainer sees it.
 
-Используйте приватное сообщение GitHub: [**Report a vulnerability**](https://github.com/vaindeg/lanes-zero-leak/security/advisories/new) (вкладка Security → Report a vulnerability). Его видит только разработчик.
+Используйте приватное сообщение GitHub: [**Report a vulnerability**](https://github.com/vaindeg/lanes-zero-leak-router/security/advisories/new) (вкладка Security → Report a vulnerability). Его видит только разработчик.
 
 Please include · Пожалуйста, укажите:
 - the Lanes version and macOS version · версию Lanes и macOS;

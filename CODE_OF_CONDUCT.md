@@ -12,5 +12,5 @@ Lanes — небольшой open-source проект. Мы хотим, чтоб
 - Stay on topic: issues are for Lanes bugs and ideas.
   Пишите по делу: issues — для ошибок и идей о Lanes.
 
-The maintainer may edit or remove comments and block accounts that break these rules. To report a problem privately, use the [security report form](https://github.com/vaindeg/lanes-zero-leak/security/advisories/new) or contact the maintainer through GitHub.
-Разработчик может править и удалять комментарии и блокировать тех, кто нарушает правила. Чтобы сообщить о проблеме приватно, используйте [приватную форму](https://github.com/vaindeg/lanes-zero-leak/security/advisories/new) или напишите разработчику через GitHub.
+The maintainer may edit or remove comments and block accounts that break these rules. To report a problem privately, use the [security report form](https://github.com/vaindeg/lanes-zero-leak-router/security/advisories/new) or contact the maintainer through GitHub.
+Разработчик может править и удалять комментарии и блокировать тех, кто нарушает правила. Чтобы сообщить о проблеме приватно, используйте [приватную форму](https://github.com/vaindeg/lanes-zero-leak-router/security/advisories/new) или напишите разработчику через GitHub.

@@ -1,7 +1,13 @@
 # Changelog · История версий
 
-Lanes updates itself; this is what changed in each version. Files are on the [Releases](https://github.com/vaindeg/lanes-zero-leak/releases) page.
-Lanes обновляется сам; здесь — что менялось в каждой версии. Файлы — на странице [Releases](https://github.com/vaindeg/lanes-zero-leak/releases).
+Lanes updates itself; this is what changed in each version. Files are on the [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases) page.
+Lanes обновляется сам; здесь — что менялось в каждой версии. Файлы — на странице [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases).
+
+## Unreleased
+
+- First launch: pick the interface language (Russian, English, Chinese) on the same screen as the mode.
+- Menu bar: the simple mode's auto group shows the group mark instead of a flag.
+- Updates come from the renamed repository, vaindeg/lanes-zero-leak-router; the old addresses redirect.
 
 ## [0.7] — 2026-12-04
 
@@ -34,7 +40,7 @@ Lanes обновляется сам; здесь — что менялось в �
 
 - First public version: per-app and per-site routing for macOS through sing-box, with a pf kill switch.
 
-[0.7]: https://github.com/vaindeg/lanes-zero-leak/releases/tag/v0.7
-[0.6]: https://github.com/vaindeg/lanes-zero-leak/compare/v0.4...v0.6
-[0.5]: https://github.com/vaindeg/lanes-zero-leak/commit/d7ee871
-[0.4]: https://github.com/vaindeg/lanes-zero-leak/tree/v0.4
+[0.7]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.7
+[0.6]: https://github.com/vaindeg/lanes-zero-leak-router/compare/v0.4...v0.6
+[0.5]: https://github.com/vaindeg/lanes-zero-leak-router/commit/d7ee871
+[0.4]: https://github.com/vaindeg/lanes-zero-leak-router/tree/v0.4

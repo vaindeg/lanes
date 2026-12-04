@@ -5,8 +5,8 @@ Thanks for helping Lanes. Bug reports, ideas, translations and fixes are all wel
 
 ## Before you start · Перед началом
 
-- **Bugs and ideas** go to [Issues](https://github.com/vaindeg/lanes-zero-leak/issues/new/choose). Look for an existing one first.
-  **Ошибки и идеи** — в [Issues](https://github.com/vaindeg/lanes-zero-leak/issues/new/choose). Сначала поищите, нет ли уже такого.
+- **Bugs and ideas** go to [Issues](https://github.com/vaindeg/lanes-zero-leak-router/issues/new/choose). Look for an existing one first.
+  **Ошибки и идеи** — в [Issues](https://github.com/vaindeg/lanes-zero-leak-router/issues/new/choose). Сначала поищите, нет ли уже такого.
 - **Security problems** go privately through [SECURITY.md](SECURITY.md), never to a public issue.
   **Уязвимости** — только приватно, по [SECURITY.md](SECURITY.md).
 - **Never paste real server links, keys, passwords or subscription URLs** in issues, logs or screenshots.

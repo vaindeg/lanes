@@ -1,47 +1,93 @@
 <p align="center">
-  <img src="docs/images/hero-ru.png" alt="Lanes Zero Leak — VPN-маршрутизатор для macOS" width="100%">
+  <img src="docs/images/icon.png" width="128" height="128" alt="Иконка Lanes: три соединённых узла на тёмной плитке">
+</p>
+
+<h1 align="center">Lanes Zero Leak Router</h1>
+
+<p align="center">
+  <b>VPN-маршрутизатор для macOS: своя дорога каждому приложению и сайту, без единой утечки настоящего IP.</b><br>
+  Kill switch на уровне системы, защита от утечек DNS, VPN-подписки, личные серверы и прокси.<br>
+  Бесплатно и с открытым исходным кодом.
+</p>
+
+<p align="center">
+  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest"><img src="https://img.shields.io/github/v/release/vaindeg/lanes-zero-leak-router?style=flat-square&color=2EE6B6&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F" alt="Последняя версия"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-111?style=flat-square&logo=apple" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/Apple%20Silicon%20%2B%20Intel-universal-111?style=flat-square" alt="Apple Silicon + Intel">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2EE6B6?style=flat-square" alt="MIT"></a>
+  <a href="https://github.com/vaindeg/lanes-zero-leak-router/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/vaindeg/lanes-zero-leak-router/tests.yml?branch=main&style=flat-square&label=tests" alt="Тесты"></a>
+  <img src="https://img.shields.io/badge/open%20source-100%25-2EE6B6?style=flat-square" alt="Open source">
+</p>
+
+<p align="center">
+  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20macOS-2EE6B6?style=for-the-badge&logo=apple&logoColor=black" height="40" alt="Скачать для macOS"></a>
 </p>
 
 <p align="center">
   <b>Русский</b> · <a href="README.en.md">English</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/vaindeg/lanes-zero-leak/releases/latest"><img src="https://img.shields.io/github/v/release/vaindeg/lanes-zero-leak?style=flat-square&color=2EE6B6&label=%D0%B2%D0%B5%D1%80%D1%81%D0%B8%D1%8F" alt="Последняя версия"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-111?style=flat-square&logo=apple" alt="macOS 14+">
-  <img src="https://img.shields.io/badge/Apple%20Silicon%20%2B%20Intel-universal-111?style=flat-square" alt="Apple Silicon и Intel">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2EE6B6?style=flat-square" alt="MIT"></a>
-  <a href="https://github.com/vaindeg/lanes-zero-leak/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/vaindeg/lanes-zero-leak/tests.yml?branch=main&style=flat-square&label=tests" alt="Тесты"></a>
-</p>
-
-<h3 align="center">Каждому приложению — свой IP. Каждому сайту — свой сервер.<br>И ни одного пакета мимо туннеля.</h3>
-
-<p align="center">
-  <a href="https://github.com/vaindeg/lanes-zero-leak/releases/latest"><b>Скачать для macOS</b></a>
-  &nbsp;·&nbsp;
-  <a href="#установка">Установка за 2 минуты</a>
-  &nbsp;·&nbsp;
-  <a href="docs/how-it-works.md">Как это устроено</a>
-</p>
-
 <br>
 
 <p align="center">
   <img src="docs/images/dashboard.png" alt="Обзор Lanes: статус, маршрут по умолчанию, приложения, серверы и трафик" width="100%">
+  <br>
+  <sub>Главный экран: статус защиты, маршрут по умолчанию, приложения, серверы и живой трафик.</sub>
+</p>
+
+<p align="center">
+  <a href="#что-умеет-lanes">Возможности</a> ·
+  <a href="#как-выглядит">Скриншоты</a> ·
+  <a href="#установка">Установка</a> ·
+  <a href="#как-это-работает">Как это работает</a> ·
+  <a href="#безопасность">Безопасность</a> ·
+  <a href="#сборка-из-исходников">Сборка</a>
 </p>
 
 ## Что умеет Lanes
 
-|  |  |
-|---|---|
-| 🧭 **Маршрут для каждого приложения** | Telegram через Германию, Почта через Нидерланды, банк напрямую. Каждое приложение видит в интернете тот IP, который вы ему выбрали. |
-| 🌐 **Маршрут для каждого сайта** | YouTube через один сервер, ChatGPT и Claude через США. Российские сайты идут напрямую по готовому белому списку из 400+ доменов. |
-| 🛡 **Kill switch на уровне системы** | Правила файрвола macOS (pf) закрывают всё, что пытается выйти мимо туннеля, даже в момент перезапуска или падения VPN. |
-| 🔒 **Без утечек DNS** | Запросы к сайтам идут через ваш сервер. Встроенный «безопасный DNS» браузеров не может обойти правила. |
-| ⚡ **Любые серверы** | VLESS (Reality, TLS), Hysteria2, Trojan, Shadowsocks, VMess, TUIC, AnyTLS, WireGuard, подписки из ботов и кабинетов, SOCKS5/HTTP-прокси. |
-| 🔁 **Авто-группы** | Несколько серверов в одной группе: если текущий отказал, Lanes сам переходит на самый быстрый из рабочих. |
-| 🎚 **Два режима** | «Обычный» — одна кнопка и белый список. «Продвинутый» — полный контроль над каждым приложением и сайтом. |
-| 🧾 **Открытый код** | Без телеметрии и аналитики. Обновления подписаны: приложение ставит только сборки разработчика. |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🧭 Маршрут для каждого приложения</h4>
+      Telegram через Германию, Почта через Нидерланды, банк напрямую. Каждое приложение видит в интернете тот IP, который вы ему выбрали.
+    </td>
+    <td width="50%" valign="top">
+      <h4>🌐 Маршрут для каждого сайта</h4>
+      YouTube через один сервер, ChatGPT и Claude через США. Российские сайты идут напрямую по готовому белому списку из 400+ доменов.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🛡 Kill switch на уровне системы</h4>
+      Файрвол macOS закрывает всё, что пытается выйти мимо туннеля, даже в момент перезапуска или падения VPN.
+    </td>
+    <td width="50%" valign="top">
+      <h4>🔒 Без утечек DNS</h4>
+      Запросы к сайтам идут через ваш сервер. Встроенный «безопасный DNS» браузеров не может обойти правила.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>⚡ VPN-подписки, личные серверы и прокси</h4>
+      Вставьте подписку из бота или кабинета, ссылку на свой сервер или прокси: Lanes понимает все популярные протоколы.
+    </td>
+    <td width="50%" valign="top">
+      <h4>🔁 Авто-группы</h4>
+      Несколько серверов в одной группе: если текущий отказал, Lanes сам переходит на самый быстрый из рабочих.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>🎚 Два режима</h4>
+      «Обычный» — одна кнопка и белый список. «Продвинутый» — полный контроль над каждым приложением и сайтом.
+    </td>
+    <td width="50%" valign="top">
+      <h4>🧾 Открытый исходный код</h4>
+      Весь код на виду, без телеметрии и аналитики. Обновления подписаны: приложение ставит только сборки разработчика.
+    </td>
+  </tr>
+</table>
 
 ## Как выглядит
 
@@ -59,7 +105,7 @@
 <table>
   <tr>
     <td width="30%" valign="top"><img src="docs/images/menubar.png" alt="Меню в строке меню"><br><sub><b>Строка меню.</b> Статус, трафик и серверы в один клик.</sub></td>
-    <td width="70%" valign="top"><img src="docs/images/chooser.png" alt="Выбор режима"><br><sub><b>Первый запуск.</b> Lanes предлагает выбрать режим и проводит короткий тур по экранам.</sub></td>
+    <td width="70%" valign="top"><img src="docs/images/chooser.png" alt="Выбор режима"><br><sub><b>Первый запуск.</b> Выбор языка (русский, английский, китайский) и режима, затем короткий тур по экранам.</sub></td>
   </tr>
 </table>
 
@@ -67,7 +113,7 @@
 
 ## Установка
 
-**1. Скачайте** `Lanes-<версия>.zip` со страницы [последнего релиза](https://github.com/vaindeg/lanes-zero-leak/releases/latest), распакуйте и перетащите **Lanes** в «Программы».
+**1. Скачайте** `Lanes-<версия>.zip` со страницы [последнего релиза](https://github.com/vaindeg/lanes-zero-leak-router/releases/latest), распакуйте и перетащите **Lanes** в «Программы».
 
 <details>
 <summary>Проверить, что файл не подменён</summary>
@@ -104,15 +150,9 @@ sudo /Applications/Lanes.app/Contents/Resources/Daemon/install.sh
 
 ## Как это работает
 
-```mermaid
-flowchart LR
-    A["Приложения<br/>и браузеры"] --> T["Туннель Lanes<br/>(sing-box, utun199)"]
-    T -- "YouTube" --> NL["Сервер NL"]
-    T -- "Telegram" --> DE["Сервер DE"]
-    T -- "ChatGPT, Claude" --> US["Сервер US"]
-    T -- "белый список" --> D["Напрямую"]
-    K{{"Kill switch (pf)"}} -. "всё мимо туннеля<br/>отбрасывается" .-> X(("Интернет"))
-```
+<p align="center">
+  <img src="docs/images/how-it-works-en.png" alt="Схема: приложения и сайты идут через туннель Lanes каждое к своему серверу, а kill switch отбрасывает всё, что пытается выйти мимо туннеля" width="100%">
+</p>
 
 | Часть | Что делает |
 |---|---|
@@ -156,7 +196,7 @@ xcode-select --install
 ```
 
 ```bash
-git clone https://github.com/vaindeg/lanes-zero-leak.git && cd lanes-zero-leak
+git clone https://github.com/vaindeg/lanes-zero-leak-router.git && cd lanes-zero-leak-router
 ```
 
 Бинарник движка слишком большой для git: возьмите `Lanes.app/Contents/Resources/bin/sing-box` из релиза и положите в `Vendor/`, либо соберите его по [инструкции](Vendor/README-sing-box.md). Затем:
@@ -192,7 +232,7 @@ docs/       документация и картинки
 
 ## Участие
 
-Баги и идеи — в [Issues](https://github.com/vaindeg/lanes-zero-leak/issues). Как прислать исправление — в [CONTRIBUTING.md](CONTRIBUTING.md). История версий — в [CHANGELOG.md](CHANGELOG.md).
+Баги и идеи — в [Issues](https://github.com/vaindeg/lanes-zero-leak-router/issues). Как прислать исправление — в [CONTRIBUTING.md](CONTRIBUTING.md). История версий — в [CHANGELOG.md](CHANGELOG.md).
 
 ## Лицензия
 
