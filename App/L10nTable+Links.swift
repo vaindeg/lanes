@@ -4,9 +4,9 @@ extension L10nTable {
     static let linksPairs: [(String, String)] = [
         // HelperLimits: the count follows a colon, so no plural forms are needed.
         ("Слишком много правил для приложений: %@, можно не больше %@", "Too many app rules: %@, the limit is %@"),
-        ("Слишком много групп сайтов: %@, можно не больше %@", "Too many website groups: %@, the limit is %@"),
-        ("Слишком много адресов в группе сайтов «%@»: %@, можно не больше %@", "Too many addresses in the website group “%@”: %@, the limit is %@"),
-        ("Слишком много приложений выбрано в группе сайтов «%@»: %@, можно не больше %@", "Too many apps selected in the website group “%@”: %@, the limit is %@"),
+        ("Слишком много групп сайтов: %@, можно не больше %@", "Too many site groups: %@, the limit is %@"),
+        ("Слишком много адресов в группе сайтов «%@»: %@, можно не больше %@", "Too many addresses in the site group “%@”: %@, the limit is %@"),
+        ("Слишком много приложений выбрано в группе сайтов «%@»: %@, можно не больше %@", "Too many apps selected in the site group “%@”: %@, the limit is %@"),
         ("Настройки слишком большие для службы (%@ КБ, можно до %@ КБ). Уберите часть сайтов или приложений.",
          "The settings are too large for the service (%@ KB, the limit is %@ KB). Remove some websites or apps."),
 

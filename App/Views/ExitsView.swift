@@ -652,6 +652,9 @@ struct ExitCard: View {
                 } else if let p = h?.pingMs {
                     Text("\(p) \(ms)").font(Theme.display(13, .medium)).foregroundStyle(Theme.text)
                     Text(L("пинг")).font(Theme.ui(9, .medium)).foregroundStyle(Theme.text2)
+                } else if h?.pingNote != nil {
+                    // TCP ping can't reach this exit (auto group, chained proxy): say so instead of a bare dash.
+                    Text(L("TCP-пинг недоступен")).font(Theme.ui(10, .medium)).foregroundStyle(Theme.text2)
                 } else if let h, h.checkedAt != nil || h.pingedAt != nil {
                     Text(L(h.tone == .blocked ? "не отвечает" : "нет ответа")).font(Theme.ui(10, .medium)).foregroundStyle(h.tone.color)
                 } else {

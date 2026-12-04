@@ -557,8 +557,9 @@ final class AppModel {
             }
             if tunnelBypassed { return .failed("Трафик идёт мимо туннеля: другой VPN или система перехватили маршрут. Выключите другие VPN и включите Lanes заново.") }
             if engineRunning { return .working }
-            // The helper just restarted the engine for a new revision: give it a moment.
-            if inApplyGrace { return .applying }
+            // The helper just restarted the engine for a new revision, or the user switched it on moments ago
+            // (from any window or the menu bar): give it a moment instead of showing a failure.
+            if inApplyGrace || engineStarting { return .applying }
             return .failed("Движок не отвечает")
         }
         return desired.killSwitch ? .blockedByKillSwitch : .off
@@ -980,8 +981,9 @@ final class AppModel {
     func addGroupExit(name: String, code: String, members: [UUID]) throws {
         guard plan.exits.count < RoutingPlan.maxExits else { throw PlanError(message: "Не больше \(RoutingPlan.maxExits) серверов") }
         guard members.count >= 2 else { throw PlanError(message: "Выберите хотя бы два сервера: иначе переключаться не на что") }
-        let finalName = name.trimmingCharacters(in: .whitespaces).isEmpty ? "Авто" : name.trimmingCharacters(in: .whitespaces)
-        let rawCode = code.trimmingCharacters(in: .whitespaces).isEmpty ? "au" : code
+        let finalName = name.trimmingCharacters(in: .whitespaces).isEmpty ? L("Авто") : name.trimmingCharacters(in: .whitespaces)
+        // Not "au": that would show the Australian flag.
+        let rawCode = code.trimmingCharacters(in: .whitespaces).isEmpty ? L("авт") : code
         let g = ExitProfile(name: String(finalName.prefix(60)), code: Subscription.validCode(rawCode, name: finalName), group: members)
         let names = members.compactMap { exit($0)?.name }.joined(separator: ", ")
         guard update("Добавлена авто-группа «\(g.name)»: \(names)", plan: { $0.exits.append(g) }) else { throw PlanError(message: lastError ?? "Ошибка") }
