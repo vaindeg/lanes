@@ -20,6 +20,16 @@ struct LoadedSiteIcon: Sendable {
     var isSharp: Bool { sourceSide >= 64 }
 }
 
+/// How a site group's icon may be fetched: the way the group's own traffic goes.
+enum SiteIconRoute: Hashable, Sendable {
+    /// The group goes direct: fetch from this Mac.
+    case direct
+    /// Through the group's exit, via that exit's loopback probe port (only the Lanes app may use it).
+    case socks(Int)
+    /// Not now (exit-routed with the engine off, or blocked): disk cache only, the letter otherwise.
+    case none
+}
+
 /// Site icons fetched from the sites themselves (no third-party favicon services), cached on disk and in memory.
 @MainActor
 final class SiteIconCache: ObservableObject {
@@ -32,7 +42,12 @@ final class SiteIconCache: ObservableObject {
 
     @Published private(set) var icons: [String: Icon] = [:]
     private var inFlight: Set<String> = []
-    private var failedAt: [String: Date] = [:]
+    /// Last failure per key and the route it was tried on: a new route (the engine came up) tries again.
+    private var failedAt: [String: (date: Date, route: SiteIconRoute, transient: Bool)] = [:]
+    /// Set by the model: where a group's traffic goes. Without it nothing is fetched (previews).
+    var router: ((SiteRoute) -> SiteIconRoute)?
+
+    func route(for site: SiteRoute) -> SiteIconRoute { router?(site) ?? .none }
 
     /// Plain domains to try, in order: no IPs, CIDRs or wildcards; "*." and "." stripped; at most four.
     nonisolated static func candidates(for site: SiteRoute) -> [String] {
@@ -48,22 +63,23 @@ final class SiteIconCache: ObservableObject {
         return out
     }
 
-    func request(_ domains: [String]) {
+    func request(_ domains: [String], via route: SiteIconRoute) {
         guard let key = domains.first, icons[key] == nil, !inFlight.contains(key) else { return }
-        if let f = failedAt[key], Date().timeIntervalSince(f) < SiteIconLoader.retryAfter { return }
+        if let f = failedAt[key], f.route == route,
+           Date().timeIntervalSince(f.date) < (f.transient ? SiteIconLoader.transientRetry : SiteIconLoader.retryAfter) { return }
         inFlight.insert(key)
         Task.detached(priority: .utility) {
-            let loaded = await SiteIconLoader.load(key: key, domains: domains)
-            await self.finish(key, loaded)
+            let outcome = await SiteIconLoader.load(key: key, domains: domains, route: route)
+            await self.finish(key, route, outcome)
         }
     }
 
-    private func finish(_ key: String, _ loaded: LoadedSiteIcon?) {
+    private func finish(_ key: String, _ route: SiteIconRoute, _ outcome: SiteIconLoader.Outcome) {
         inFlight.remove(key)
-        if let loaded, let image = NSImage(data: loaded.png) {
+        if let loaded = outcome.icon, let image = NSImage(data: loaded.png) {
             icons[key] = Icon(image: image, style: loaded.style)
         } else {
-            failedAt[key] = Date()
+            failedAt[key] = (Date(), route, outcome.transient)
         }
     }
 }
@@ -71,13 +87,20 @@ final class SiteIconCache: ObservableObject {
 /// Network and disk work; never runs on the main actor.
 enum SiteIconLoader {
     static let retryAfter: TimeInterval = 24 * 3600
-    static let htmlLimit = 300 * 1024
+    /// Nothing answered at all (engine starting, kill switch, no network): soon again, and no miss is written to disk.
+    static let transientRetry: TimeInterval = 300
+    static let htmlLimit = 256 * 1024
     static let imageLimit = 512 * 1024
     static let side = 128
 
+    struct Outcome: Sendable {
+        var icon: LoadedSiteIcon?
+        var transient = false
+    }
+
     private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
-    private static let session: URLSession = {
+    private static func configuration(socks port: Int?) -> URLSessionConfiguration {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 8
         c.timeoutIntervalForResource = 16
@@ -86,8 +109,41 @@ enum SiteIconLoader {
         c.urlCache = nil
         c.httpMaximumConnectionsPerHost = 2
         c.httpAdditionalHeaders = ["User-Agent": userAgent, "Accept-Language": "ru,en;q=0.8"]
-        return URLSession(configuration: c)
-    }()
+        if let port {
+            // SOCKS5 carries the host name: the lookup happens at the exit, not on this Mac.
+            c.connectionProxyDictionary = [
+                kCFNetworkProxiesSOCKSEnable as String: true,
+                kCFNetworkProxiesSOCKSProxy as String: "127.0.0.1",
+                kCFNetworkProxiesSOCKSPort as String: port,
+            ]
+        } else {
+            // Never a system proxy: a direct group goes direct.
+            c.connectionProxyDictionary = [:]
+        }
+        return c
+    }
+
+    private static let directSession = URLSession(configuration: configuration(socks: nil))
+    /// One session per probe port; the ports change on every switch-on, so old ones are dropped.
+    private static let socksLock = NSLock()
+    nonisolated(unsafe) private static var socksSessions: [Int: URLSession] = [:]
+
+    private static func session(_ route: SiteIconRoute) -> URLSession? {
+        switch route {
+        case .direct: return directSession
+        case .none: return nil
+        case .socks(let port):
+            socksLock.lock(); defer { socksLock.unlock() }
+            if let s = socksSessions[port] { return s }
+            if socksSessions.count >= 4 {
+                socksSessions.values.forEach { $0.finishTasksAndInvalidate() }
+                socksSessions = [:]
+            }
+            let s = URLSession(configuration: configuration(socks: port))
+            socksSessions[port] = s
+            return s
+        }
+    }
 
     private static var dir: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Lanes/icons", isDirectory: true)
@@ -97,21 +153,27 @@ enum SiteIconLoader {
         SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func load(key: String, domains: [String]) async -> LoadedSiteIcon? {
+    static func load(key: String, domains: [String], route: SiteIconRoute) async -> Outcome {
         let fm = FileManager.default
         let png = dir.appendingPathComponent(base(key) + ".png")
         let miss = dir.appendingPathComponent(base(key) + ".miss")
 
-        if let data = try? Data(contentsOf: png), let cg = cgImage(data), let icon = render(cg) { return icon }
+        if let data = try? Data(contentsOf: png), let cg = cgImage(data), let icon = render(cg) { return Outcome(icon: icon) }
+        guard let session = session(route) else { return Outcome(transient: true) }
         if let date = (try? fm.attributesOfItem(atPath: miss.path))?[.modificationDate] as? Date,
-           Date().timeIntervalSince(date) < retryAfter { return nil }
+           Date().timeIntervalSince(date) < retryAfter { return Outcome() }
 
         var best: LoadedSiteIcon?
+        var reached = false
         for domain in domains {
-            guard let icon = await fetch(domain: domain) else { continue }
+            let r = await fetch(domain: domain, session: session)
+            reached = reached || r.reached
+            guard let icon = r.icon else { continue }
             if icon.sourceSide > best?.sourceSide ?? -1 { best = icon }
             if icon.isSharp { break }
         }
+        // No host answered at all: the way out is down (engine starting, kill switch), not the sites. Not a miss.
+        if best == nil && !reached { return Outcome(transient: true) }
         ensureDir()
         if let best {
             try? best.png.write(to: png, options: .atomic)
@@ -121,7 +183,7 @@ enum SiteIconLoader {
             try? Data().write(to: miss, options: .atomic)
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: miss.path)
         }
-        return best
+        return Outcome(icon: best)
     }
 
     private static func ensureDir() {
@@ -142,8 +204,12 @@ enum SiteIconLoader {
         .timedOut, .notConnectedToInternet, .appTransportSecurityRequiresSecureConnection,
     ]
 
-    private static func fetch(domain: String) async -> LoadedSiteIcon? {
-        guard let root = URL(string: "https://\(domain)/") else { return nil }
+    /// `reached`: the host answered at least once (any HTTP status), so a failure is the site's, not the route's.
+    private static func fetch(domain: String, session: URLSession) async -> (icon: LoadedSiteIcon?, reached: Bool) {
+        guard let root = URL(string: "https://\(domain)/") else { return (nil, false) }
+        // Links and redirects may only lead to this site (or its subdomains): a page must not be able to make
+        // Lanes contact any other host.
+        let site = Fetcher(session: session, scope: siteScope(domain))
         // First sharp icon wins; a tiny one is kept only as a fallback.
         var best: LoadedSiteIcon?
         func consider(_ icon: LoadedSiteIcon?) -> Bool {
@@ -152,32 +218,71 @@ enum SiteIconLoader {
             return icon.isSharp
         }
         do {
-            if consider(try await image(root.appendingPathComponent("apple-touch-icon.png"))) { return best }
-            if let (html, base) = try await download(root, limit: htmlLimit, truncate: true, accept: "text/html,*/*;q=0.8") {
-                for url in iconLinks(in: String(decoding: html, as: UTF8.self), base: base ?? root).prefix(4) {
-                    if consider(try? await image(url)) { return best }
+            if consider(try await image(root.appendingPathComponent("apple-touch-icon.png"), site)) { return (best, true) }
+            if let (html, base) = try await site.download(root, limit: htmlLimit, truncate: true, accept: "text/html,*/*;q=0.8") {
+                let links = iconLinks(in: String(decoding: html, as: UTF8.self), base: base ?? root).filter { inScope($0, site.scope) }
+                for url in links.prefix(4) {
+                    if consider(try? await image(url, site)) { return (best, true) }
                 }
             }
-            if best == nil { _ = consider(try await image(root.appendingPathComponent("favicon.ico"))) }
+            if best == nil { _ = consider(try await image(root.appendingPathComponent("favicon.ico"), site)) }
         } catch {}
-        return best
+        return (best, site.reached)
+    }
+
+    /// The hosts an icon may come from: the site's domain without a leading "www.", and its subdomains.
+    static func siteScope(_ domain: String) -> String {
+        let d = domain.lowercased()
+        return d.hasPrefix("www.") ? String(d.dropFirst(4)) : d
+    }
+
+    /// data: URLs need no network; https only on the site's own host or below it.
+    static func inScope(_ url: URL, _ scope: String) -> Bool {
+        if url.scheme == "data" { return true }
+        guard url.scheme == "https", let host = url.host?.lowercased() else { return false }
+        return host == scope || host.hasSuffix("." + scope)
     }
 
     /// Throws `HostFailed` when the host itself is unreachable.
-    private static func image(_ url: URL) async throws -> LoadedSiteIcon? {
-        guard let (data, _) = try await download(url, limit: imageLimit, truncate: false, accept: "image/*,*/*;q=0.5"),
+    private static func image(_ url: URL, _ site: Fetcher) async throws -> LoadedSiteIcon? {
+        guard let (data, _) = try await site.download(url, limit: imageLimit, truncate: false, accept: "image/*,*/*;q=0.5"),
               let cg = cgImage(data) else { return nil }
         return render(cg)
     }
 
-    private static func download(_ url: URL, limit: Int, truncate: Bool, accept: String) async throws -> (Data, URL?)? {
-        guard url.scheme == "https" || url.scheme == "data" else { return nil }
+    /// Downloads for one site: its session (direct or through the exit), its scope, and whether anything answered.
+    private final class Fetcher: @unchecked Sendable {
+        let session: URLSession
+        let scope: String
+        private(set) var reached = false
+        init(session: URLSession, scope: String) { self.session = session; self.scope = scope }
+
+        func download(_ url: URL, limit: Int, truncate: Bool, accept: String) async throws -> (Data, URL?)? {
+            try await SiteIconLoader.download(url, session: session, scope: scope, limit: limit, truncate: truncate,
+                                              accept: accept, answered: { self.reached = true })
+        }
+    }
+
+    /// Refuses redirects off the site or off HTTPS.
+    private final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        let scope: String
+        init(scope: String) { self.scope = scope }
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            let ok = request.url.map { $0.scheme == "https" && SiteIconLoader.inScope($0, scope) } ?? false
+            completionHandler(ok ? request : nil)
+        }
+    }
+
+    private static func download(_ url: URL, session: URLSession, scope: String, limit: Int, truncate: Bool, accept: String,
+                                 answered: () -> Void) async throws -> (Data, URL?)? {
+        guard inScope(url, scope) else { return nil }
         var req = URLRequest(url: url)
         req.timeoutInterval = 8
         req.setValue(accept, forHTTPHeaderField: "Accept")
         let bytes: URLSession.AsyncBytes, resp: URLResponse
         do {
-            (bytes, resp) = try await session.bytes(for: req)
+            (bytes, resp) = try await session.bytes(for: req, delegate: RedirectGuard(scope: scope))
         } catch let e as URLError where hostErrors.contains(e.code) {
             throw HostFailed()
         } catch {
@@ -185,6 +290,7 @@ enum SiteIconLoader {
         }
         defer { bytes.task.cancel() }
         if let http = resp as? HTTPURLResponse {
+            answered()
             guard (200..<300).contains(http.statusCode) else { return nil }
         } else if url.scheme != "data" {
             return nil
@@ -316,8 +422,12 @@ struct SiteIcon: View {
         }
     }
 
+    private struct IconRequest: Hashable { var domains: [String]; var route: SiteIconRoute }
+
     private var fetched: some View {
         let domains = SiteIconCache.candidates(for: site)
+        // Read in the body, so the icon asks again when the route changes (the engine comes up, the group moves).
+        let route = cache.route(for: site)
         let icon = domains.first.flatMap { cache.icons[$0] }
         let radius = size * 0.24
         return ZStack {
@@ -329,7 +439,7 @@ struct SiteIcon: View {
         }
         .frame(width: size, height: size)
         .animation(.easeOut(duration: 0.2), value: icon != nil)
-        .task(id: domains) { cache.request(domains) }
+        .task(id: IconRequest(domains: domains, route: route)) { cache.request(domains, via: route) }
         .accessibilityHidden(true)
     }
 

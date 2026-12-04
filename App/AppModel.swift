@@ -30,6 +30,8 @@ struct ExitHealth: Equatable {
     var pingedAt: Date?
     /// Auto groups: the member in use (engine running) or the fastest by ping (engine off).
     var current: UUID?
+    /// A «Пинг» that could not run (UDP servers, a proxy behind another server): said instead of doing nothing.
+    var pingNote: String?
 
     /// One missed check is a warning (the engine may be busy or restarting); red from the second in a row.
     var tone: Tone {
@@ -40,12 +42,14 @@ struct ExitHealth: Equatable {
     var label: String {
         if checkedAt != nil { return delayMs.map { "\($0) мс" } ?? (failures >= 2 ? "не отвечает" : "нет ответа, проверю ещё раз") }
         if pingedAt != nil { return pingMs.map { "пинг \($0) мс" } ?? "не отвечает" }
+        if let pingNote { return pingNote }
         return "не проверен"
     }
     /// What goes in the "Задержка" column.
     var latencyText: String {
         if let d = delayMs { return "\(d) мс" }
         if let p = pingMs { return "\(p) мс (пинг)" }
+        if pingNote != nil { return "TCP-пинг недоступен" }
         return "—"
     }
 }
@@ -312,6 +316,18 @@ final class AppModel {
     private var resendCount = 0
     /// When the last full network snapshot was written (exit failures in a burst share one).
     private var lastNetSnapshot: Date?
+    /// When the user last pressed the power button: an engine that does not answer yet is starting, not failed.
+    private(set) var engineToggledAt: Date?
+    /// The network is metered (Personal Hotspot, Low Data Mode): automatic exit checks pause.
+    private(set) var meteredNetwork = false
+    /// Automatic checks: exits in use on a short cycle that backs off while healthy, the rest rarely.
+    @ObservationIgnored private var nextUsedCheck = Date.distantPast
+    @ObservationIgnored private var nextIdleCheck = Date.distantPast
+    @ObservationIgnored private var healthyRounds = 0
+    /// plan.json named another app path than this launch (the app was moved or translocated).
+    @ObservationIgnored private var clientPathMoved = false
+    /// Subscriptions already reported as loaded with Lanes' own device id instead of Happ's (once per launch).
+    @ObservationIgnored private var ownIDNoted = Set<UUID>()
     private var headerWritten = false
     var logFilePath: String { fileLog.url.path }
 
@@ -346,11 +362,19 @@ final class AppModel {
             MainActor.assumeIsolated { self?.saveTraffic() }
         }
         refreshHelper()
+        // The helper only lets the app path from the last plan use the probe ports: hand it this launch's path.
+        if clientPathMoved, loadError == nil {
+            trace("приложение запущено из другой папки (\(Bundle.main.bundlePath)): путь отправлен службе")
+            update("Путь к приложению обновлён для службы")
+        }
+        SiteIconCache.shared.router = { [weak self] site in self?.iconRoute(for: site) ?? .none }
         diag.write("SYS", "при запуске: желаемое состояние из state.json — движок \(desired.engine ? "вкл" : "выкл"), kill switch \(desired.killSwitch ? "вкл" : "выкл"), ревизия \(desired.revision) (\(ChangeSource.launch.rawValue))")
         let watcher = PathWatcher()
-        watcher.start { [weak self] summary in
+        watcher.start({ [weak self] summary in
             Task { @MainActor in self?.networkChanged(summary) }
-        }
+        }, metered: { [weak self] on in
+            Task { @MainActor in self?.setMetered(on) }
+        })
         pathWatcher = watcher
         log(.neutral, "Lanes запущен (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"), серверов: \(plan.exits.count), приложений: \(plan.apps.count), групп сайтов: \(plan.sites.count))")
         pollTask = Task { [weak self] in
@@ -383,8 +407,8 @@ final class AppModel {
     /// Only before the mode is picked, and only once.
     private func detectLegacy() {
         guard appMode == nil, !UserDefaults.standard.bool(forKey: LegacyImport.handledKey) else { return }
-        if let f = LegacyImport.readFirstVersion(in: Self.supportDir), !f.profiles.isEmpty || !f.rules.isEmpty {
-            legacy = LegacySettings(source: .firstVersion, profiles: f.profiles, rules: f.rules)
+        if let f = LegacyImport.readFirstVersion(in: Self.supportDir), !f.profiles.isEmpty || !f.rules.isEmpty || f.unreadable > 0 {
+            legacy = LegacySettings(source: .firstVersion, profiles: f.profiles, rules: f.rules, unreadable: f.unreadable)
             Task { oldExtensions = await Task.detached { LegacyImport.oldExtensionsActive() }.value }
         } else if loadError == nil, !plan.exits.isEmpty || !plan.apps.isEmpty || !plan.sites.isEmpty || !subscriptions.isEmpty {
             legacy = LegacySettings(source: .earlierVersion, exits: plan.exits.count, apps: plan.apps.count,
@@ -464,9 +488,14 @@ final class AppModel {
         }
         let fm = FileManager.default
         var seen = Set(plan.apps.map(\.bundlePath))
+        // Rules whose server does not move over (SOCKS5 over TLS, a bad port, no room) are named below, not lost silently.
+        var droppedRules: [String] = []
         let apps: [AppRoute] = l.rules.compactMap { r in
-            guard let old = r.profileID, let id = newID[old], fm.fileExists(atPath: r.bundlePath),
-                  seen.insert(r.bundlePath).inserted else { return nil }
+            guard let old = r.profileID, let id = newID[old] else {
+                if r.profileID != nil { droppedRules.append(r.displayName) }
+                return nil
+            }
+            guard fm.fileExists(atPath: r.bundlePath), seen.insert(r.bundlePath).inserted else { return nil }
             return AppRoute(bundlePath: r.bundlePath, bundleID: r.bundleID, displayName: r.displayName, target: .exit(id))
         }
         var note: [String] = []
@@ -485,6 +514,12 @@ final class AppModel {
         }
         if !noPassword.isEmpty {
             note.append("Без пароля (введите его в карточке сервера): \(noPassword.joined(separator: ", "))")
+        }
+        if !droppedRules.isEmpty {
+            note.append("Правила приложений не перенесены (их серверы не перенесены): \(droppedRules.joined(separator: ", "))")
+        }
+        if l.unreadable > 0 {
+            note.append("Не прочитаны (повреждены в старом файле), серверов: \(l.unreadable)")
         }
         for line in note { log(.ok, line) }
         finishLegacy(note)
@@ -536,16 +571,53 @@ final class AppModel {
         "Служба другой версии, чем приложение. Выполните команду установки ещё раз, чтобы обновить её; настройки сохранятся."
     }
 
-    var componentFlags: [(String, Bool)] {
-        [("Служба", helperInstalled && !helperStale),
-         ("Движок", engineRunning),
-         ("pf", helperStatus?.killSwitch == true),
-         ("Серверы", !plan.exits.isEmpty && plan.exits.allSatisfy { health[$0.id]?.tone == .ok })]
+    /// Switched on moments ago (from any window or the menu bar): a silent engine is still starting.
+    var engineStarting: Bool {
+        desired.engine && (engineToggledAt.map { now.timeIntervalSince($0) < 15 } ?? false)
     }
 
-    /// Stored exits, plus the simple mode's own auto group while the helper runs it.
+    /// ok: works; idle: off on purpose or not checked yet (grey); fault: should work and does not (red).
+    enum ComponentState { case ok, idle, fault }
+
+    var componentFlags: [(String, ComponentState)] {
+        let service: ComponentState = helperStale ? .fault : (helperInstalled ? .ok : .idle)
+        let engine: ComponentState = engineRunning ? .ok
+            : (desired.engine && helperInstalled && !engineStarting && !awaitingApply ? .fault : .idle)
+        // pf is loaded whenever the engine runs or the kill switch is on; anything else is a choice, not a fault.
+        let pfWanted = desired.engine || desired.killSwitch
+        let pf: ComponentState = helperStatus?.killSwitch == true ? .ok
+            : (pfWanted && helperInstalled && helperStatus != nil && !engineStarting && !awaitingApply ? .fault : .idle)
+        // Only the servers traffic goes through count; a spare one that is down (or a group member the group
+        // switched away from) is not a fault.
+        let used = Self.exitsInUse(sentPlan, groupMembers: false).map { health[$0]?.tone ?? .neutral }
+        let servers: ComponentState = used.contains(.blocked) ? .fault
+            : (!used.isEmpty && used.allSatisfy { $0 == .ok } ? .ok : .idle)
+        return [("Служба", service), ("Движок", engine), ("pf", pf), ("Серверы", servers)]
+    }
+
+    /// Stored exits, plus the simple mode's own auto group while the helper runs it (named in the interface
+    /// language here; the helper keeps the Russian internal name).
     func exit(_ id: UUID) -> ExitProfile? {
-        plan.exit(id) ?? (id == SimpleMode.groupID ? sentPlan.exit(id) : nil)
+        if let e = plan.exit(id) { return e }
+        guard id == SimpleMode.groupID, var g = sentPlan.exit(id) else { return nil }
+        g.name = L(SimpleMode.groupName)
+        return g
+    }
+
+    /// Exits traffic goes through: the default, rule targets, proxy hops and, with `groupMembers`, the members of
+    /// groups in use (their checks pick the group's server).
+    static func exitsInUse(_ p: RoutingPlan, groupMembers: Bool = true) -> Set<UUID> {
+        var used = Set<UUID>()
+        func need(_ id: UUID) {
+            guard let e = p.exit(id), used.insert(id).inserted else { return }
+            if groupMembers { e.group?.forEach(need) }
+            if let v = e.via { need(v) }
+        }
+        func target(_ t: RouteTarget) { if case .exit(let id) = t { need(id) } }
+        target(p.defaultTarget)
+        p.apps.forEach { target($0.target) }
+        p.sites.forEach { target($0.target) }
+        return used
     }
 
     func targetName(_ t: RouteTarget) -> String {
@@ -584,6 +656,7 @@ final class AppModel {
                 dec.userInfo[DecodeIssues.key] = issues
                 plan = try dec.decode(RoutingPlan.self, from: Data(contentsOf: planURL))
                 for i in issues.items { log(.blocked, "Настройки: \(i)") }
+                clientPathMoved = plan.probeClientPath != Bundle.main.bundlePath
             } catch {
                 let backup = planURL.deletingLastPathComponent().appendingPathComponent("plan.bad-\(Int(Date().timeIntervalSince1970)).json")
                 try? fm.copyItem(at: planURL, to: backup)
@@ -667,6 +740,10 @@ final class AppModel {
         // What the helper gets: the stored plan in the advanced mode, the simple mode's plan built from it otherwise.
         let newSent = effectivePlan(newPlan, simple: newSimple, mode: mode)
         let sentChanged = newSent != (committedSent ?? sentPlan)
+        // Fresh loopback ports alone (on every switch-on) are no reason to re-check an old plan: like a state-only
+        // change they must never stop protection from coming on with a plan that ran before.
+        let portsOnly = planChanged && Self.samePlanIgnoringPorts(newPlan, plan)
+            && Self.samePlanIgnoringPorts(newSent, committedSent ?? sentPlan)
         func check(_ p: RoutingPlan) -> Bool {
             if helperInstalled, (helperStatus?.version ?? 1) < 3, p.exits.contains(where: { $0.proxy != nil || $0.isGroup }) {
                 fail("Для прокси и авто-групп нужна новая версия службы. Выполните ещё раз команду установки из Настроек (её можно скопировать там же), потом повторите.")
@@ -688,13 +765,13 @@ final class AppModel {
             }
             return true
         }
-        if planChanged, !check(newPlan) { return false }
-        if sentChanged, newSent != newPlan || !planChanged, !check(newSent) { return false }
+        if planChanged, !portsOnly, !check(newPlan) { return false }
+        if sentChanged, !portsOnly, newSent != newPlan || !planChanged, !check(newSent) { return false }
         var newState = desired
         stateChange?(&newState)
         newState.revision += 1
         // The helper truncates past its limits and ignores requests over 1 MB: refuse instead of sending.
-        if planChanged || sentChanged, let why = requestProblem(state: newState, plan: newSent) {
+        if planChanged || sentChanged, !portsOnly, let why = requestProblem(state: newState, plan: newSent) {
             fail(why)
             return false
         }
@@ -716,14 +793,54 @@ final class AppModel {
         simple = newSimple
         if let newMode { appMode = newMode }
         committedSent = newSent
+        // Every send carries this launch's app path.
+        clientPathMoved = false
+        if portsOnly { ExitProbe.forgetSessions() }
         lastError = nil
         log(.ok, reason)
-        nextSendKind = planChanged ? "изменён план (серверы, правила или DNS)"
+        nextSendKind = portsOnly ? "новые порты управления и проверки, \(newState.engine ? "движок вкл" : "движок выкл")"
+            : planChanged ? "изменён план (серверы, правила или DNS)"
             : sentChanged ? "изменён план обычного режима (режим, VPN, белые списки или группа)"
             : "только состояние: движок \(newState.engine ? "вкл" : "выкл"), kill switch \(newState.killSwitch ? "вкл" : "выкл")"
         send()
         nextSendKind = nil
         return true
+    }
+
+    static func samePlanIgnoringPorts(_ a: RoutingPlan, _ b: RoutingPlan) -> Bool {
+        var a = a
+        a.controllerPort = b.controllerPort
+        a.probeBasePort = b.probeBasePort
+        return a == b
+    }
+
+    /// New random loopback ports for the controller and the probes, so pages scanning 127.0.0.1 can't tell the same
+    /// person across sessions by them. Ports something already listens on are skipped (a bind test, no traffic).
+    nonisolated static func freshPorts(old: (controller: Int, probeBase: Int)) -> (controller: Int, probeBase: Int) {
+        func free(_ port: Int) -> Bool {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { return false }
+            defer { close(fd) }
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = in_port_t(UInt16(port).bigEndian)
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            return withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+            }
+        }
+        var controller = old.controller, probeBase = old.probeBase
+        for _ in 0..<20 {
+            let p = Int.random(in: 20000...29999)
+            if p != old.controller, free(p) { controller = p; break }
+        }
+        // Room for the most exits a plan can have: exits added while running take the next ports.
+        for _ in 0..<20 {
+            let p = Int.random(in: 30000...39000)
+            if p != old.probeBase, (p..<(p + RoutingPlan.maxExits)).allSatisfy(free) { probeBase = p; break }
+        }
+        return (controller, probeBase)
     }
 
     /// The interface the internet route (to 1.1.1.1) uses now. Runs a process: call off the main actor.
@@ -795,18 +912,31 @@ final class AppModel {
         }
         guard desired.engine != on else { trace("движок: уже \(on ? "вкл" : "выкл"), нажатие без изменений (\(source.rawValue))"); return }
         trace("движок: \(on ? "включить" : "выключить") (\(source.rawValue))")
+        engineToggledAt = Date()
         guard on else { update("Движок выключается", state: { $0.engine = false }); return }
+        // Nothing to send traffic to: switching on would only cut the Mac off the internet.
+        if plan.exits.isEmpty {
+            fail("Нет ни одного сервера: включать нечего. Добавьте подписку или сервер на экране VPN, потом включите защиту.")
+            engineToggledAt = nil
+            return
+        }
         enginePendingOn = true
+        let old = (controller: plan.controllerPort, probeBase: plan.probeBasePort)
         Task {
-            let other = await Self.routeInterfaceAsync()
+            async let route = Self.routeInterfaceAsync()
+            async let fresh = Task.detached(priority: .userInitiated) { AppModel.freshPorts(old: old) }.value
+            let (other, ports) = await (route, fresh)
             guard token == engineIntent, enginePendingOn else { return }
             enginePendingOn = false
             guard !desired.engine else { return }
             if let other, other.hasPrefix("utun"), other != plan.tunName {
                 fail("Сейчас работает другой VPN (интерфейс \(other), скорее всего Happ). Выключите его и включите Lanes снова: два VPN сразу ломают друг другу соединение.")
+                engineToggledAt = nil
                 return
             }
-            update("Движок включается", state: { $0.engine = true })
+            engineToggledAt = Date()
+            update("Движок включается", plan: { $0.controllerPort = ports.controller; $0.probeBasePort = ports.probeBase },
+                   state: { $0.engine = true })
         }
     }
 
@@ -992,6 +1122,9 @@ final class AppModel {
             throw PlanError(message: "Подписка убрана, пока загружалась")
         }
         sub.title = meta.title ?? sub.title
+        if meta.ownDeviceID, ownIDNoted.insert(sub.id).inserted {
+            log(.neutral, "Подписка «\(sub.title)»: Happ не найден на этом Mac, Lanes представился своим идентификатором устройства")
+        }
         sub.upload = meta.upload; sub.download = meta.download; sub.total = meta.total; sub.expire = meta.expire
         sub.updatedAt = Date()
         sub.lastAttempt = Date()
@@ -1096,7 +1229,7 @@ final class AppModel {
             log(.neutral, "Подписка «\(sub.title)»: " + summary)
         }
         if fresh.isEmpty && changed.isEmpty && removed.isEmpty { upsert(sub) }
-        if overLimit > 0 && fresh.isEmpty && changed.isEmpty { log(.blocked, "Подписка «\(sub.title)»: \(overLimit) серверов не поместилось, серверов уже \(RoutingPlan.maxExits)") }
+        if overLimit > 0 && fresh.isEmpty && changed.isEmpty { log(.blocked, "Подписка «\(sub.title)»: не поместилось серверов: \(overLimit) (в списке уже \(RoutingPlan.maxExits), это предел)") }
         return shown
     }
 
@@ -1136,7 +1269,7 @@ final class AppModel {
         let moved = plan.apps.filter { dead($0.target) }.count + plan.sites.filter { dead($0.target) }.count
         var text = "Сервер «\(e.name)» удалён"
         if gone.count > 1 { text += " вместе с зависящими от него (\(gone.count - 1): прокси через него или опустевшие авто-группы)" }
-        if moved > 0 { text += ", \(moved) правил переведено в «Блокировать»" }
+        if moved > 0 { text += ", правил переведено в «Блокировать»: \(moved)" }
         let ok = update(text, plan: { p in
             p.exits.removeAll { gone.contains($0.id) }
             for i in p.exits.indices where p.exits[i].isGroup { p.exits[i].group?.removeAll { gone.contains($0) } }
@@ -1159,7 +1292,8 @@ final class AppModel {
         guard engineRunning else { pingExit(e); return }
         checking.insert(id)
         let api = self.api
-        let port = sentPlan.probePort(for: e)
+        // By id: `exit(_:)` renames the simple mode's group for the screen, so it is not equal to the sent one.
+        let port = sentPlan.exit(id).flatMap { sentPlan.probePort(for: $0) }
         Task {
             async let d = api.delayResult(tag: e.tag)
             async let p: (result: ExitProbe.Result?, error: String?) = port == nil ? (nil, nil) : ExitProbe.checkResult(port: port!)
@@ -1176,6 +1310,12 @@ final class AppModel {
             h.ip = probe?.ip
             h.country = probe?.country
             h.failures = delay == nil ? h.failures + 1 : 0
+            h.pingNote = nil
+            // An exit traffic goes through stopped answering: the automatic cycle looks again soon.
+            if delay == nil, Self.exitsInUse(sentPlan, groupMembers: false).contains(id) {
+                healthyRounds = 0
+                nextUsedCheck = min(nextUsedCheck, Date().addingTimeInterval(30))
+            }
             if e.isGroup {
                 let member = nowTag.flatMap { t in plan.exits.first { $0.tag == t } }
                 if let member, h.current != member.id, h.current != nil { log(.neutral, "Авто-группа «\(e.name)» переключилась на «\(member.name)»") }
@@ -1205,16 +1345,54 @@ final class AppModel {
         }
     }
 
-    /// Spread out, so a big list does not fire every check at once.
-    func checkAll() {
-        for (i, e) in sentPlan.exits.enumerated() {
-            if i == 0 { checkExit(e.id); continue }
-            let id = e.id
+    /// Every exit, on demand («Проверить все»). Spread out, so a big list does not fire every check at once.
+    func checkAll() { checkSpread(sentPlan.exits.map(\.id)) }
+
+    private func checkSpread(_ ids: [UUID]) {
+        for (i, id) in ids.enumerated() {
+            if i == 0 { checkExit(id); continue }
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(300 * i))
                 self?.checkExit(id)
             }
         }
+    }
+
+    /// Each check sends a little traffic through the exit, so the automatic ones are rationed: exits in use every
+    /// 30 s while one is failing or not yet confirmed, then 2 min, then 5 min while healthy; the others every 10 min.
+    /// Paused on a metered network (the user can still check by hand).
+    private func autoCheckIfDue() {
+        guard !awaitingApply, pendingChecks.isEmpty, !meteredNetwork, !preview else { return }
+        let t = Date()
+        let sp = sentPlan
+        let used = Self.exitsInUse(sp)
+        if t >= nextUsedCheck {
+            let ids = sp.exits.map(\.id).filter(used.contains)
+            // Judged by the exits traffic takes: a dead member the group already switched away from is not urgent.
+            let unsure = Self.exitsInUse(sp, groupMembers: false).contains { health[$0]?.delayMs == nil }
+            healthyRounds = unsure ? 0 : healthyRounds + 1
+            nextUsedCheck = t.addingTimeInterval(unsure ? 30 : healthyRounds <= 2 ? 120 : 300)
+            checkSpread(ids)
+        }
+        if t >= nextIdleCheck {
+            nextIdleCheck = t.addingTimeInterval(600)
+            checkSpread(sp.exits.map(\.id).filter { !used.contains($0) })
+        }
+    }
+
+    /// Engine (re)started or the network changed: exits in use soon, the rest a minute later.
+    private func resetAutoChecks(usedIn seconds: TimeInterval, idleIn idle: TimeInterval? = nil) {
+        healthyRounds = 0
+        nextUsedCheck = Date().addingTimeInterval(seconds)
+        if let idle { nextIdleCheck = Date().addingTimeInterval(idle) }
+    }
+
+    func setMetered(_ on: Bool) {
+        guard on != meteredNetwork else { return }
+        meteredNetwork = on
+        trace(on ? "сеть с лимитом трафика (точка доступа или экономия данных): автоматические проверки серверов приостановлены"
+                 : "сеть без лимита трафика: автоматические проверки серверов возобновлены")
+        if !on { resetAutoChecks(usedIn: 5) }
     }
 
     /// Checks these exits once the helper has applied the revision just sent and the engine answers again
@@ -1262,8 +1440,8 @@ final class AppModel {
         if e.isGroup || (e.proxy != nil && e.via != nil) {
             let targets = pingTargets(e)
             guard !targets.isEmpty else {
-                trace(e.isGroup ? "пинг авто-группы «\(e.name)»: TCP-пингом проверить некого (серверы Hysteria2 работают по UDP)"
-                      : "пинг «\(e.name)»: прокси за другим сервером напрямую не проверяется, а до того сервера TCP-пингом не достучаться")
+                pingUnavailable(e, e.isGroup ? "TCP-пинг недоступен: серверы группы работают по UDP. Задержку покажет проверка при включённом движке."
+                                : "TCP-пинг недоступен: прокси за другим сервером, а тот работает по UDP. Задержку покажет проверка при включённом движке.")
                 return
             }
             checking.insert(e.id)
@@ -1276,7 +1454,7 @@ final class AppModel {
                 checking.remove(e.id)
                 guard let current = exit(e.id), current.connectionKey == e.connectionKey else { return }
                 var h = health[e.id] ?? ExitHealth()
-                h.pingMs = best?.1; h.pingedAt = Date()
+                h.pingMs = best?.1; h.pingedAt = Date(); h.pingNote = nil
                 if e.isGroup {
                     h.current = best?.0
                     trace("пинг авто-группы «\(e.name)»: лучший \(best.flatMap { exit($0.0)?.name } ?? "нет ответа") \(best.map { "\($0.1) мс" } ?? "")")
@@ -1289,7 +1467,11 @@ final class AppModel {
         }
         let host: String, port: Int
         if let l = e.share {
-            if l.isUDP { trace("пинг «\(e.name)»: \(l.protocolLine.components(separatedBy: " · ")[0]) работает по UDP, TCP-пинг к нему ничего не скажет; задержку покажет проверка при включённом движке"); return }
+            if l.isUDP {
+                trace("пинг «\(e.name)»: \(l.protocolLine.components(separatedBy: " · ")[0]) работает по UDP, TCP-пинг к нему ничего не скажет")
+                pingUnavailable(e, "TCP-пинг недоступен: сервер работает по UDP. Задержку покажет проверка при включённом движке.")
+                return
+            }
             host = l.host; port = l.port
         }
         else if let p = e.proxy { host = p.host; port = p.port }
@@ -1301,10 +1483,20 @@ final class AppModel {
             guard let current = exit(e.id), current.connectionKey == e.connectionKey else { return }
             var h = health[e.id] ?? ExitHealth()
             h.pingMs = r.ms
+            h.pingNote = nil
             h.pingedAt = Date()
             health[e.id] = h
             trace("пинг «\(e.name)»: \(r.ms.map { "\($0) мс" } ?? "нет ответа")\(r.direct ? "" : " (через системный маршрут)")\(r.error.map { ", \($0)" } ?? "")")
         }
+    }
+
+    /// «Пинг» cannot measure this exit: say so on its card (tooltip, latency column) and in the journal.
+    private func pingUnavailable(_ e: ExitProfile, _ why: String) {
+        var h = health[e.id] ?? ExitHealth()
+        h.pingNote = why
+        health[e.id] = h
+        trace("пинг «\(e.name)»: \(why)")
+        log(.neutral, "Пинг «\(e.name)»: \(why)")
     }
 
     // MARK: Apps
@@ -1414,7 +1606,10 @@ final class AppModel {
         // engine looks off). Older helpers report no `requested`: fall back to the observed values.
         let wish = s.requested ?? DesiredState(engine: s.engine, killSwitch: s.killSwitch, revision: s.revision)
         let before = desired
-        desired = DesiredState(engine: wish.engine, killSwitch: wish.killSwitch, revision: s.revision)
+        // Its engine and kill switch are the truth, but its plan may be one this app no longer has (settings folder
+        // reset: new controller port and secret). One revision past it, so the current plan goes out with its wish.
+        let resend = loadError == nil && helperInstalled
+        desired = DesiredState(engine: wish.engine, killSwitch: wish.killSwitch, revision: s.revision + (resend ? 1 : 0))
         func onOff(_ b: Bool) -> String { b ? "вкл" : "выкл" }
         trace("состояние у службы новее (ревизия \(before.revision) → \(s.revision)\(s.requested == nil ? ", служба старая: взято наблюдаемое" : "")): "
               + "движок \(onOff(before.engine)) → \(onOff(wish.engine)), kill switch \(onOff(before.killSwitch)) → \(onOff(wish.killSwitch)) (\(ChangeSource.helper.rawValue))")
@@ -1422,6 +1617,11 @@ final class AppModel {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         do { try writePrivate(enc.encode(desired), to: stateURL) } catch { log(.blocked, "Не удалось сохранить состояние: \(error.localizedDescription)") }
         log(.neutral, emergency ? "Защита выключена аварийным скриптом" : "Состояние взято у службы (ревизия \(s.revision))")
+        guard resend else { return }
+        committedSent = sentPlan
+        nextSendKind = "план приложения после состояния службы (ревизия \(s.revision) → \(desired.revision))"
+        send()
+        nextSendKind = nil
     }
 
     /// Heartbeat: a helper that stopped rewriting its status is not enforcing anything.
@@ -1559,7 +1759,11 @@ final class AppModel {
         }
         if tick % 15 == 3 { diag.flush() }
         if tick % 15 == 7 { await checkTunnelRoute() }
-        if let version, !wasRunning { log(.ok, "Движок работает (sing-box \(version))"); checkAll(); restartEngineLog() }
+        if let version, !wasRunning {
+            log(.ok, "Движок работает (sing-box \(version))")
+            resetAutoChecks(usedIn: 0, idleIn: 60)
+            restartEngineLog()
+        }
         if engineVersion == nil && wasRunning {
             log(desired.engine ? .blocked : .neutral, "Движок остановлен")
             engineLogTask?.cancel(); engineLogTask = nil
@@ -1573,7 +1777,7 @@ final class AppModel {
         let (snap, connError) = await api.connectionsResult()
         if let snap { absorb(snap) }
         else if verboseLog { diag.write("API", "движок не отдал список соединений: \(connError ?? "?")", coalesce: true) }
-        if tick % 15 == 0 && !awaitingApply && pendingChecks.isEmpty { checkAll() }
+        autoCheckIfDue()
     }
 
     /// Copies the engine's own log (which connection went where, dial errors) into the log file.
@@ -1746,7 +1950,10 @@ extension AppModel {
     }
 
     func networkChanged(_ summary: String) {
-        guard verboseLog, !preview else { return }
+        guard !preview else { return }
+        // New network, new path to the exits: look at the ones in use soon instead of waiting out a healthy back-off.
+        resetAutoChecks(usedIn: 5)
+        guard verboseLog else { return }
         diag.write("NET", "сеть изменилась: \(summary)")
         logNetworkSnapshot("сеть изменилась", pathKnown: true)
     }
@@ -1880,10 +2087,14 @@ enum SimpleMode {
     static let groupID = UUID(uuidString: "51A3D1E0-6A0E-4C1A-9F7E-00000000A770")!
     /// The whitelist site group of the sent plan. Fixed, so the same settings always give the same plan.
     static let whitelistSiteID = UUID(uuidString: "51A3D1E0-6A0E-4C1A-9F7E-0000000057E5")!
+    /// The internal name the helper gets; screens show `L(groupName)`.
     static let groupName = "Группа"
+    /// Lanes' own app rule when nothing else can carry traffic. Fixed, so the same settings always give the same plan.
+    static let lanesAppID = UUID(uuidString: "51A3D1E0-6A0E-4C1A-9F7E-0000000A1A9E")!
 
     /// Same exits (plus the auto group when it is the target), no app rules, the whitelist sent direct when on,
-    /// everything else to the target. No usable target (no servers at all): blocked, never the home IP.
+    /// everything else to the target. No server for the group: the first proxy. No usable target at all: blocked,
+    /// never the home IP, except Lanes itself, which goes direct so it can still load and refresh subscriptions.
     static func effective(_ stored: RoutingPlan, target: SimpleTarget, whitelistOn: Bool, members: [UUID]) -> RoutingPlan {
         var p = stored
         p.apps = []
@@ -1896,8 +2107,14 @@ enum SimpleMode {
         } else if !members.isEmpty {
             p.exits.append(ExitProfile(id: groupID, name: groupName, code: "", group: members))
             route = .exit(groupID)
+        } else if let proxy = stored.exits.first(where: { $0.proxy != nil }) {
+            route = .exit(proxy.id)
         }
         p.defaultTarget = route
+        if route == .block, let me = stored.probeClientPath, !me.isEmpty {
+            p.apps = [AppRoute(id: lanesAppID, bundlePath: me, bundleID: Bundle.main.bundleIdentifier ?? "app.lanes",
+                               displayName: "Lanes", target: .direct)]
+        }
         // Over the exit limit with the group added: leave out, from the end, exits nothing here goes through.
         if p.exits.count > RoutingPlan.maxExits {
             var keep = Set<UUID>()
@@ -1952,7 +2169,7 @@ extension AppModel {
     /// The simple mode's auto group as it would run (nil without members). Health is kept under `SimpleMode.groupID`.
     var simpleGroupExit: ExitProfile? {
         let m = groupMembers(in: plan, simple)
-        return m.isEmpty ? nil : ExitProfile(id: SimpleMode.groupID, name: SimpleMode.groupName, code: "", group: m)
+        return m.isEmpty ? nil : ExitProfile(id: SimpleMode.groupID, name: L(SimpleMode.groupName), code: "", group: m)
     }
 
     /// A server of a whitelist subscription (by the subscription's or the server's own name).
@@ -2010,6 +2227,23 @@ extension AppModel {
         guard update("Группа обычного режима: \(names)", simple: { $0.included = inc; $0.excluded = exc }) else { return }
         health[SimpleMode.groupID] = nil
         if isSimple { scheduleCheck([SimpleMode.groupID]) }
+    }
+
+    /// How a site group's icon may be fetched: the way its own traffic goes. Through an exit only via that exit's
+    /// loopback probe port while the engine runs (never from the home IP); direct groups directly; blocked ones not at all.
+    func iconRoute(for site: SiteRoute) -> SiteIconRoute {
+        let sp = sentPlan
+        // A saved group routes as sent; an unsaved one (editor) by its own pick; the simple mode sends it with the rest.
+        let target = sp.sites.first { $0.id == site.id }?.target ?? (isSimple ? sp.defaultTarget : site.target)
+        switch target {
+        case .direct: return .direct
+        case .block: return .none
+        case .exit(let id):
+            // Not `awaitingApply`: it reads the poll clock and would redraw every icon every poll.
+            guard engineRunning, (helperStatus?.revision ?? -1) >= desired.revision,
+                  let e = sp.exit(id), let port = sp.probePort(for: e) else { return .none }
+            return .socks(port)
+        }
     }
 
     /// The effective plan changed without `update` (a subscription got its name): hand the new one to the helper.

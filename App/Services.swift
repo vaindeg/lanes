@@ -216,6 +216,12 @@ enum ExitProbe {
 
     @MainActor private static var sessions: [Int: URLSession] = [:]
 
+    /// The probe ports moved (new ports on every switch-on): drop sessions bound to the old ones.
+    @MainActor static func forgetSessions() {
+        sessions.values.forEach { $0.invalidateAndCancel() }
+        sessions = [:]
+    }
+
     @MainActor private static func session(_ port: Int) -> URLSession {
         if let s = sessions[port] { return s }
         let c = URLSessionConfiguration.ephemeral
@@ -424,6 +430,8 @@ enum SubscriptionFetcher {
         var download: Int64?
         var total: Int64?
         var expire: Date?
+        /// "Same device as Happ" was asked for, but Happ is gone: Lanes' own device id was sent.
+        var ownDeviceID = false
     }
 
     static func meta(_ http: HTTPURLResponse) -> Meta {
@@ -452,11 +460,18 @@ enum SubscriptionFetcher {
         func sub(_ text: String) { if verbose { log?("SUB", "подписка с \(host): " + text) } }
         // Same HWID as Happ, or say why not: silently sending another id would take a second device slot.
         let hwid: String
+        var ownID = false
         if sameAsHapp {
             switch readHappHWID() {
             case .success(let h):
                 log?("HAP", "идентификатор устройства Happ прочитан (длина \(h.count))")
                 hwid = h
+            case .failure(let why) where !happAppInstalled:
+                // Happ was removed: its id is gone for good, so waiting for it would fail forever. Lanes' own id
+                // takes one device slot, as Happ's did.
+                if ownIDLogged.claim() { log?("HAP", "Happ не установлен (\(why.logText)): подписка загружается со своим идентификатором Lanes") }
+                hwid = hardwareID
+                ownID = true
             case .failure(let why):
                 log?("HAP", "идентификатор устройства Happ не прочитан: \(why.logText)")
                 throw FetchError(errorDescription: why.isPermission ? happIDDenied : happIDMissing)
@@ -469,6 +484,7 @@ enum SubscriptionFetcher {
         c.timeoutIntervalForResource = 60
         let session = URLSession(configuration: c)
         defer { session.finishTasksAndInvalidate() }
+        let guardHeaders = DeviceHeaderGuard(host: url.host ?? "")
         var r = URLRequest(url: url)
         let os = ProcessInfo.processInfo.operatingSystemVersion
         // Remnawave/Marzban-style panels with a device limit want these, like Happ and v2rayN send them.
@@ -483,7 +499,7 @@ enum SubscriptionFetcher {
         var data = Data()
         let resp: URLResponse
         do {
-            let (bytes, response) = try await session.bytes(for: r)
+            let (bytes, response) = try await session.bytes(for: r, delegate: guardHeaders)
             resp = response
             if response.expectedContentLength > Int64(maxBody) { sub("ответ больше 5 МБ, загрузка прервана через \(took())"); throw tooBig }
             if (response as? HTTPURLResponse)?.statusCode == 200 {
@@ -543,7 +559,42 @@ enum SubscriptionFetcher {
             if let p = result.problem { throw FetchError(errorDescription: p) }
         }
         result.notices = result.notices.filter { !$0.isEmpty }
-        return (result, meta(http))
+        var m = meta(http)
+        m.ownDeviceID = ownID
+        return (result, m)
+    }
+
+    /// The fallback to Lanes' own id is logged once per launch, not on every hourly refresh.
+    private static let ownIDLogged = Once()
+}
+
+/// True the first time only; thread-safe.
+final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+}
+
+/// URLSession carries custom headers over redirects. The device id and its companions go only to the host the user
+/// added; a redirect elsewhere loses them (same-host redirects keep them), and one away from HTTPS is not followed.
+final class DeviceHeaderGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    static let deviceHeaders = ["x-hwid", "x-device-os", "x-ver-os", "x-device-model"]
+    let host: String
+    init(host: String) { self.host = host.lowercased() }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(Self.redirected(request, from: host))
+    }
+
+    /// What may follow a redirect: nil when it leaves HTTPS, the request without device headers when it leaves the host.
+    static func redirected(_ request: URLRequest, from host: String) -> URLRequest? {
+        guard request.url?.scheme?.lowercased() == "https" else { return nil }
+        var r = request
+        if r.url?.host?.lowercased() != host {
+            for h in deviceHeaders { r.setValue(nil, forHTTPHeaderField: h) }
+        }
+        return r
     }
 }
 
