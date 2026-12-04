@@ -9,7 +9,7 @@ extension L10nTable {
         ("Обычный", "Simple"),
         ("Продвинутый", "Advanced"),
         ("Обычный VPN с бесплатными белыми списками и без утечек реального IP.",
-         "A regular VPN with free whitelists and no leaks of your real IP."),
+         "A regular VPN with a free whitelist and no leaks of your real IP."),
         ("Полный контроль: какой IP видит каждый сайт и приложение, весь трафик под контролем. Для опытных пользователей и строгой анонимности.",
          "Full control: which IP every site and app sees, all traffic under control. For experienced users and strict anonymity."),
         ("Режим можно сменить в любой момент в настройках", "You can change the mode in Settings at any time"),
@@ -21,7 +21,7 @@ extension L10nTable {
         ("Включить", "Switch"),
         ("Ваши серверы, приложения и сайты сохранятся. В обычном режиме весь трафик идёт через выбранный VPN, правила для приложений и сайтов не действуют, но не удаляются.", "Your servers, apps and sites are kept. In Simple mode all traffic goes through the chosen VPN; app and site rules do not apply, but they are not deleted."),
         ("В продвинутом режиме белые списки настраиваются на экране Web: можно взять готовый пресет «Белые списки».",
-         "In Advanced mode whitelists are set up on the Web screen: you can take the ready-made “Whitelist” preset."),
+         "In Advanced mode the whitelist is set up on the Web screen: you can take the ready-made “Whitelist” preset."),
 
         // «Главная»: switches and the VPN list
         ("Российские сайты, которые не открываются из-за рубежа (Госуслуги, банки, Ozon, ВК…), идут напрямую с вашего домашнего IP, остальное через VPN",
@@ -51,9 +51,8 @@ extension L10nTable {
         ("Включает VPN: весь трафик пойдёт через выбранный сервер, сайты увидят его IP, а не ваш.",
          "Turns the VPN on: all traffic goes through the chosen server, and sites see its IP, not yours."),
         ("Закрывает интернет, пока VPN выключен, чтобы ваш настоящий IP никуда не ушёл.",
-         "Closes the internet while the VPN is off, so your real IP never gets out."),
+         "Blocks the internet while the VPN is off, so your real IP never gets out."),
         ("«Добавить»: ссылка на подписку, ссылка на сервер или прокси.", "“Add”: a subscription link, a server link or a proxy."),
-        ("Нажмите на сервер, и весь трафик пойдёт через него.", "Click a server and all traffic goes through it."),
         ("«Группа» сама выбирает лучший рабочий сервер. Значок справа в её строке открывает список серверов группы.",
          "“Group” picks the best working server by itself. The icon at the right of its row opens the group’s server list."),
         ("Нужно больше контроля над приложениями и сайтами — включите продвинутый режим в настройках.",

@@ -99,12 +99,21 @@ struct ModeChooser: View {
 }
 
 /// A mode's main screen and tab bar as they look in a 1180-pt window, scaled to `width`. Inert: no clicks, no focus.
+/// Drawn from sample data, not the user's (on first run there is nothing to show yet), and lit by no tour.
 struct ModePreview: View {
     var mode: AppMode
     var width: CGFloat
     var lit = false
     /// The window's content below the title strip at the default size (1180 × 880).
     static let virtual = CGSize(width: 1180, height: 850)
+    @State private var sample: AppModel
+
+    init(mode: AppMode, width: CGFloat, lit: Bool = false) {
+        self.mode = mode
+        self.width = width
+        self.lit = lit
+        _sample = State(initialValue: ModeSample.make(mode))
+    }
 
     var body: some View {
         let s = width / Self.virtual.width
@@ -120,12 +129,74 @@ struct ModePreview: View {
         }
         .frame(width: Self.virtual.width, height: Self.virtual.height)
         .background(Theme.bg)
+        .environment(sample)
+        .environment(\.tourAnchorsOn, false)
         .scaleEffect(s, anchor: .topLeading)
         .frame(width: width, height: Self.virtual.height * s, alignment: .topLeading)
         .clipShape(shape)
         .overlay(shape.strokeBorder(lit ? Theme.accent.opacity(0.35) : Theme.line, lineWidth: 1))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/// A preview model with a working setup: four servers, a few apps with rules, live traffic. Names follow the
+/// interface language; nothing here touches the user's settings (a preview model saves and sends nothing).
+enum ModeSample {
+    private static func name(_ ru: String, _ en: String, _ zh: String) -> String { Lang.isRU ? ru : Lang.isZH ? zh : en }
+
+    @MainActor static func make(_ mode: AppMode) -> AppModel {
+        let m = AppModel(preview: true)
+        let now = Date()
+        let servers: [(String, String, String)] = [
+            (name("Нидерланды", "Netherlands", "荷兰"), "nl",
+             "vless://6f1b2c3d-1111-4a2b-9c3d-0123456789ab@nl1.example.net:443?security=reality&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sid=6ba85179e30d4fc2&sni=www.microsoft.com&fp=chrome&type=tcp&flow=xtls-rprx-vision"),
+            (name("Германия", "Germany", "德国"), "de",
+             "vless://6f1b2c3d-1111-4a2b-9c3d-0123456789ab@de1.example.net:443?security=tls&sni=de1.example.net&type=ws&path=%2F"),
+            (name("Финляндия", "Finland", "芬兰"), "fi", "hysteria2://pass@fi1.example.net:443?sni=fi1.example.net"),
+            (name("США", "USA", "美国"), "us", "trojan://pass@us1.example.net:443?sni=us1.example.net"),
+        ]
+        let exits = servers.compactMap { n, code, link in
+            (try? ShareLink.parse(link)).map { ExitProfile(name: n, code: code, share: $0) }
+        }
+        var plan = RoutingPlan(exits: exits)
+        let ips = ["185.107.56.12", "91.198.174.40", "95.216.12.77", "104.244.42.65"]
+        let delays = [38, 52, 61, 118]
+        for (i, e) in exits.enumerated() {
+            m.health[e.id] = ExitHealth(delayMs: delays[i], ip: ips[i], country: servers[i].1.uppercased(), checkedAt: now)
+        }
+        let apps = ["Mail", "Messages", "Music", "Maps", "Podcasts", "FaceTime"]
+        for (i, a) in apps.enumerated() where !exits.isEmpty {
+            plan.apps.append(AppRoute(bundlePath: "/System/Applications/\(a).app", bundleID: "com.apple.\(a.lowercased())", displayName: a,
+                                      target: i == 4 ? .direct : .exit(exits[i % exits.count].id)))
+        }
+        if let first = exits.first {
+            plan.defaultTarget = .exit(first.id)
+            m.health[SimpleMode.groupID] = ExitHealth(delayMs: delays[0], ip: ips[0], country: "NL", checkedAt: now, current: first.id)
+        }
+        if exits.count > 1 {
+            plan.sites = [SiteRoute(name: "YouTube", domains: ["youtube.com", "googlevideo.com"], target: .exit(exits[1].id))]
+        }
+        m.setPreview(plan: plan, desired: DesiredState(engine: true, killSwitch: true))
+        m.setPreview(mode: mode == .simple ? .simple : .advanced, simple: SimpleSettings())
+        m.helperInstalled = true
+        m.helperStatus = HelperStatus(revision: 0, ok: true, message: "ok", engine: true, killSwitch: true, date: now)
+        m.engineVersion = "1.12"
+        // Fifteen minutes of traffic, two seconds apart, as the dashboard keeps it.
+        m.traffic = stride(from: 900.0, through: 0, by: -2).map { ago in
+            let t = now.timeIntervalSinceReferenceDate - ago
+            var rates: [String: Double] = ["direct": 90_000]
+            for (i, e) in exits.prefix(3).enumerated() {
+                let wave = 0.55 + 0.35 * sin(t / (40 + Double(i) * 17)) + 0.1 * sin(t / 7 + Double(i))
+                rates[e.tag] = [420_000.0, 210_000, 90_000][i] * max(0.05, wave)
+            }
+            return TrafficPoint(date: now.addingTimeInterval(-ago), rates: rates)
+        }
+        m.appRates = Dictionary(uniqueKeysWithValues: plan.apps.prefix(4).enumerated().map { i, r in (r.bundlePath, [380_000.0, 120_000, 46_000, 8_000][i]) })
+        m.downRate = 520_000
+        m.upRate = 64_000
+        m.liveConnections = 42
+        return m
     }
 }
 

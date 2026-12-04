@@ -10,6 +10,9 @@ struct SimpleView: View {
     var body: some View {
         VStack(spacing: Theme.gap) {
             ScreenHeader(title: "Главная")
+            if SetupBanner.needed(model) {
+                SetupBanner { adding = ExitDraft(mode: .subscription) }
+            }
             GeometryReader { geo in
                 // Same split as «Обзор»: the hero gets ~43% of the width.
                 let heroW = max(380, (geo.size.width - Theme.gap) * 0.43)
@@ -124,6 +127,9 @@ private struct SimpleVPNCard: View {
     @Binding var adding: ExitDraft?
     @Binding var editingGroup: Bool
     @State private var deleting: ExitProfile?
+    @State private var renaming: ExitProfile?
+    @State private var newName = ""
+    @State private var removingSub: SubscriptionInfo?
 
     var body: some View {
         let blocks = SimpleBlocks.make(model)
@@ -148,10 +154,7 @@ private struct SimpleVPNCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         groupRow
                         ForEach(blocks) { b in
-                            Text(b.title.uppercased())
-                                .font(Theme.ui(9, .semibold)).tracking(1).foregroundStyle(Theme.text2)
-                                .lineLimit(1)
-                                .padding(.horizontal, 8).padding(.top, 14).padding(.bottom, 4)
+                            blockHeader(b)
                             ForEach(b.exits) { exitRow($0) }
                         }
                     }
@@ -171,6 +174,56 @@ private struct SimpleVPNCard: View {
         } message: {
             Text(L("Правила продвинутого режима, которые шли через этот сервер, будут заблокированы."))
         }
+        .confirmationDialog(L("Убрать подписку «\(removingSub?.title ?? "")»?"),
+                            isPresented: Binding(get: { removingSub != nil }, set: { if !$0 { removingSub = nil } })) {
+            Button(L("Убрать"), role: .destructive) {
+                if let s = removingSub { model.deleteSubscription(s.id) }
+                removingSub = nil
+            }
+        } message: {
+            Text(L("Серверы останутся в списке, но перестанут обновляться, и остаток трафика пропадёт."))
+        }
+        .alert(L("Переименовать сервер"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField(L("Название"), text: $newName)
+            Button(L("Сохранить")) {
+                if let e = renaming { try? model.updateExit(e.id, name: newName, code: e.code, link: nil) }
+                renaming = nil
+            }
+            Button(L("Отмена"), role: .cancel) {}
+        }
+    }
+
+    /// A subscription's caption: its name, the traffic left and the end date (as on the VPN screen), and its actions.
+    private func blockHeader(_ b: SimpleBlocks) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(b.title.uppercased())
+                    .font(Theme.ui(9, .semibold)).tracking(1).foregroundStyle(Theme.text2)
+                    .lineLimit(1)
+                if let s = b.sub {
+                    if s.lastError != nil {
+                        Text(L("не обновилась")).font(Theme.ui(10.5)).foregroundStyle(Theme.danger).lineLimit(1)
+                            .help(L(s.lastError ?? ""))
+                    } else if !ExitsView.summary(s).isEmpty {
+                        Text(ExitsView.summary(s)).font(Theme.ui(10.5, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            if let s = b.sub {
+                if model.refreshingSubs.contains(s.id) {
+                    ProgressView().controlSize(.mini).frame(width: EditGlyphButton.side, height: EditGlyphButton.side)
+                } else {
+                    MoreButton(help: "Действия с подпиской") {
+                        Button(L("Обновить")) { model.refreshSubscription(s.id) }
+                        Divider()
+                        Button(L("Убрать подписку"), role: .destructive) { removingSub = s }
+                    }
+                }
+            }
+        }
+        // Right edge on the rows' «…» column.
+        .padding(.leading, 8).padding(.trailing, 8).padding(.top, 14).padding(.bottom, 4)
     }
 
     private var groupRow: some View {
@@ -197,21 +250,36 @@ private struct SimpleVPNCard: View {
         return SimpleRow(selected: selected, action: { model.setSimpleTarget(.exit(e.id)) }) {
             ExitChip(exit: e, size: 22)
             Text(e.shownName).font(Theme.ui(12.5, selected ? .semibold : .medium)).lineLimit(1).truncationMode(.tail)
+            if model.skipsCertCheck(e) {
+                Image(systemName: "exclamationmark.shield").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.warning)
+                    .help(L(InsecureCertNote.text))
+                    .accessibilityLabel(L(InsecureCertNote.text))
+            }
             Spacer(minLength: 8)
-            latency(h)
+            if model.checking.contains(e.id) {
+                ProgressView().controlSize(.mini).frame(width: 14, height: 14)
+            } else {
+                latency(h)
+            }
             StatusDot(tone: h?.tone ?? .neutral)
-            // Same width as the group row's edit button, so every dot lines up.
-            Color.clear.frame(width: EditGlyphButton.side, height: 1)
+            // As wide as the group row's edit button, so every dot lines up.
+            MoreButton(help: "Действия с сервером") { actions(e) }
         }
         .help([h?.ip, h.map { L($0.label) }].compactMap { $0 }.joined(separator: " · "))
-        .contextMenu {
-            Button(L("Удалить")) { deleting = e }
-        }
+        .contextMenu { actions(e) }
+    }
+
+    /// The row's «…» menu and its right-click menu.
+    @ViewBuilder private func actions(_ e: ExitProfile) -> some View {
+        Button(L(model.engineRunning ? "Проверить" : "Пинг")) { model.checkExit(e.id) }
+        Button(L("Переименовать")) { newName = e.name; renaming = e }
+        Divider()
+        Button(L("Удалить"), role: .destructive) { deleting = e }
     }
 
     private func latency(_ h: ExitHealth?) -> some View {
         Text(L(h?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—"))
-            .font(Theme.mono(10)).monospacedDigit().foregroundStyle(Theme.text2)
+            .font(Theme.display(11)).monospacedDigit().foregroundStyle(Theme.text2)
             .lineLimit(1).fixedSize()
     }
 }
@@ -223,13 +291,15 @@ struct SimpleBlocks: Identifiable {
     let title: String
     let exits: [ExitProfile]
     var whitelist = false
+    /// The subscription the servers came from (nil for those added by hand).
+    var sub: SubscriptionInfo?
 
     @MainActor static func make(_ model: AppModel, serversOnly: Bool = false) -> [SimpleBlocks] {
         let list = model.orderedExits.filter { !$0.isGroup && (!serversOnly || $0.isServer) }
         let owner: [UUID: UUID] = Dictionary(list.compactMap { e in model.subscription(of: e).map { (e.id, $0.id) } }, uniquingKeysWith: { a, _ in a })
         var out = model.subscriptions.map { s in
             SimpleBlocks(id: "sub-" + s.id.uuidString, title: s.title, exits: list.filter { owner[$0.id] == s.id },
-                         whitelist: SimpleMode.looksWhitelist(s.title))
+                         whitelist: SimpleMode.looksWhitelist(s.title), sub: s)
         }
         out.append(SimpleBlocks(id: "servers", title: L("Серверы"), exits: list.filter { owner[$0.id] == nil && $0.isServer }))
         out.append(SimpleBlocks(id: "proxy", title: L("Прокси"), exits: list.filter { owner[$0.id] == nil && $0.proxy != nil }))
@@ -277,6 +347,30 @@ struct GroupGlyph: View {
             .background(Circle().fill(Theme.violet.opacity(0.1)))
             .overlay(Circle().strokeBorder(Theme.violet.opacity(0.5), lineWidth: 1))
             .accessibilityHidden(true)
+    }
+}
+
+/// «…»: a row's or a caption's menu, as wide as `EditGlyphButton`, lit under the pointer.
+private struct MoreButton<Items: View>: View {
+    var help: String
+    @ViewBuilder var items: Items
+    @State private var hover = false
+
+    var body: some View {
+        Menu { items } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(hover ? Theme.accent : Theme.text2)
+                .frame(width: EditGlyphButton.side, height: EditGlyphButton.side)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hover = $0 }
+        .help(L(help))
+        .accessibilityLabel(L(help))
     }
 }
 
@@ -368,7 +462,7 @@ struct GroupMembersSheet: View {
                 Text(e.shownName).font(Theme.ui(12, .medium)).lineLimit(1)
                 Spacer(minLength: 8)
                 Text(L(model.health[e.id]?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—"))
-                    .font(Theme.mono(10)).monospacedDigit().foregroundStyle(Theme.text2).fixedSize()
+                    .font(Theme.display(11)).monospacedDigit().foregroundStyle(Theme.text2).fixedSize()
             }
             .padding(.horizontal, 8).frame(height: 32)
             .contentShape(Rectangle())

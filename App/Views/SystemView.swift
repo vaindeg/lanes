@@ -23,12 +23,16 @@ struct SystemView: View {
                     vpnCard.tourAnchor("settings.vpn", radius: Theme.cardRadius)
                     UpdateSettingsCard()
                     tourCard.tourAnchor("settings.tour", radius: Theme.cardRadius)
-                    Card(title: "Если сеть пропала") {
-                        note("Kill switch закрывает интернет всем приложениям, пока движок не работает. Если приложение не открывается, эта команда снимет блокировку:")
-                        CommandRow(command: model.emergencyCommand)
+                    // Only with the service: before it there is no kill switch to lift.
+                    if model.helperInstalled {
+                        Card(title: "Если сеть пропала") {
+                            note("Kill switch закрывает интернет всем приложениям, пока VPN выключен. Если приложение не открывается, эта команда в Терминале снимет блокировку:")
+                            CommandRow(command: model.emergencyCommand)
+                        }
+                        .tourAnchor("settings.emergency", radius: Theme.cardRadius)
                     }
-                    .tourAnchor("settings.emergency", radius: Theme.cardRadius)
                     Card(title: "Удалить Lanes") {
+                        note("Команда для Терминала: удаляет службу Lanes, снимает блокировку kill switch и возвращает DNS. Потом перетащите Lanes в Корзину; настройки останутся в ~/Library/Application Support/Lanes.")
                         CommandRow(command: model.uninstallCommand)
                     }
                     debugSection
@@ -168,9 +172,16 @@ struct SystemView: View {
             }
             if !model.helperInstalled || model.helperOutdated {
                 HStack(alignment: .center, spacing: 12) {
-                    note(model.helperInstalled
-                         ? "Служба устарела. Нажмите «Обновить службу» и введите пароль от Mac: его спрашивает macOS, Lanes его не видит."
-                         : "Установите службу: нажмите кнопку и введите пароль от Mac. Его спрашивает macOS, Lanes его не видит.")
+                    if model.helperInstalled {
+                        note("Служба устарела. Нажмите «Обновить службу» и введите пароль от Mac: его спрашивает macOS, Lanes его не видит.")
+                    } else {
+                        VStack(alignment: .leading, spacing: 5) {
+                            bullet("Установится фоновая служба Lanes: она включает VPN и kill switch.")
+                            bullet("Пароль от Mac спросит macOS; при вводе его не видно. Lanes его не получает.")
+                            bullet("macOS покажет уведомление «Добавлены фоновые объекты» — это она.")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     Spacer(minLength: 8)
                     Button {
                         model.installHelperWithPrompt()
@@ -259,6 +270,15 @@ struct SystemView: View {
         Text(L(s)).font(Theme.ui(11)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
     }
 
+    /// A note line with the tour's accent dot in front.
+    private func bullet(_ s: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Circle().fill(Theme.accent).frame(width: 4, height: 4)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 3.5 }
+            note(s)
+        }
+    }
+
     private func IPv4(_ s: String) -> String? {
         let parts = s.trimmingCharacters(in: .whitespaces).split(separator: ".")
         guard parts.count == 4, parts.allSatisfy({ UInt8($0) != nil }) else { return nil }
@@ -289,7 +309,10 @@ struct CommandRow: View {
     @State private var copied = false
     var body: some View {
         HStack(spacing: 8) {
-            Text(command).font(Theme.mono(10)).foregroundStyle(Theme.text).lineLimit(2).truncationMode(.middle)
+            // The whole command, wrapped and selectable: the user may want to read what runs with sudo.
+            Text(command).font(Theme.mono(10)).foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
                 .background(Theme.field, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
@@ -321,15 +344,20 @@ struct LogView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(model.events) { e in
-                            HStack(spacing: 12) {
-                                Text(e.date, format: .dateTime.hour().minute().second()).font(Theme.mono(11)).foregroundStyle(Theme.text2)
+                            let text = L(e.text)
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(e.date, format: .dateTime.hour().minute().second().locale(Lang.locale)).font(Theme.mono(11)).foregroundStyle(Theme.text2)
                                     .frame(width: 70, alignment: .leading)
                                 StatusDot(tone: e.tone)
-                                Text(L(e.text)).font(Theme.ui(12)).lineLimit(2)
-                                Spacer()
+                                // The whole line, wrapped and selectable, so an error can be read and copied.
+                                Text(text).font(Theme.ui(12))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                                    .help(text)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .padding(.horizontal, 14).frame(minHeight: 32)
-                            .overlay(alignment: .bottom) { Divider1() }
+                            .padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 32)
+                            .overlay(alignment: .bottom) { if e.id != model.events.last?.id { Divider1() } }
                         }
                         if model.events.isEmpty { EmptyHint(text: "Событий пока нет").padding(14) }
                     }

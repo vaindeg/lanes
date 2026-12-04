@@ -33,6 +33,8 @@ enum Onboarding {
         var extra: [String] = []
         /// Only in the full tour (not in the «?» tour of the screen).
         var fullOnly = false
+        /// What a new user has to do first (install the service, add a server): «Перед началом» in the header.
+        var setup = false
         var title: String
         var lines: [String]
     }
@@ -43,21 +45,52 @@ enum Onboarding {
 
     static let pages: [Section] = Section.tabs
 
-    static func steps(for page: Section) -> [Step] {
+    /// The lines of the «add a server» step, shared by the setup step and the VPN screen's own step.
+    static let addServerLines = [
+        "Подписка: ссылка https://… от вашего VPN-сервиса, серверы из неё появятся сами.",
+        "Сервер: одна ссылка vless://, hysteria2://, tuic://, anytls://, trojan://, ss://, vmess:// или wireguard://.",
+        "Прокси: «IP:порт:логин:пароль».",
+    ]
+
+    /// Without the service the power button does nothing: the first thing to do.
+    static let installLines = [
+        "Без неё Lanes не может включить VPN: кнопка включения пока неактивна.",
+        "Нажмите «Установить службу» и введите пароль от Mac. Его спрашивает macOS, Lanes его не видит.",
+    ]
+
+    /// What is still missing before Lanes can work: the advanced tour opens with it.
+    static func setupSteps(_ s: TourSetup) -> [Step] {
+        var out: [Step] = []
+        if s.serviceMissing {
+            out.append(Step(section: .system, spot: ["settings.vpn"], setup: true, title: "Сначала установите службу", lines: installLines))
+        }
+        if s.noServers {
+            out.append(Step(section: .exits, spot: ["vpn.add"], setup: true, title: "Добавьте сервер",
+                            lines: ["Серверов пока нет, трафику некуда идти. Нажмите «Добавить сервер» и вставьте ссылку."] + addServerLines))
+        }
+        return out
+    }
+
+    static func steps(for page: Section, _ s: TourSetup = TourSetup()) -> [Step] {
         switch page {
         case .overview: return [
             Step(section: .overview, spot: ["overview.power"], title: "Включение и kill switch",
-                 lines: ["Большая кнопка включает VPN — с ней начинают действовать все правила Lanes.",
-                         "Kill switch закрывает интернет, пока VPN выключен, чтобы ничего не ушло мимо него."]),
+                 lines: ["Большая кнопка включает VPN — с ней начинают действовать все правила Lanes."]
+                     + (s.serviceMissing ? ["Пока служба не установлена, кнопка неактивна: установите её в настройках."] : [])
+                     + ["Kill switch закрывает интернет, пока VPN выключен, чтобы ничего не ушло мимо него."]),
             Step(section: .overview, spot: ["overview.route"], title: "Маршрут по умолчанию",
                  lines: ["Сюда идут приложения без своего правила.",
-                         "Справа выберите сервер VPN, «Напрямую» или «Блокировать». Ниже — состояние компонентов и сколько правил задано."]),
+                         "Сервер VPN, «Напрямую» или «Блокировать» выбирается справа вверху. Ниже — компоненты, справа — сколько серверов в работе и сколько правил задано."]),
             Step(section: .overview, spot: ["overview.apps"], title: "Приложения с правилом",
-                 lines: ["Все приложения, которым вы выбрали сервер, и их скорость прямо сейчас.",
-                         "Фильтр оставляет нужный статус, «Трафик» меняет порядок: сначала быстрые или сначала тихие."]),
-            Step(section: .overview, spot: ["overview.exits"], extra: ["overview.refresh"], title: "Серверы",
-                 lines: ["Ваши серверы VPN: IP, статус и задержка.",
-                         "«Обновить» проверяет их все заново."]),
+                 lines: s.noApps
+                     ? ["Здесь появятся приложения, которым вы выбрали сервер, и их скорость прямо сейчас.",
+                        "Правила задаются на вкладке «Приложения»."]
+                     : ["Все приложения, которым вы выбрали сервер, и их скорость прямо сейчас.",
+                        "«Статус» и «Трафик» меняют порядок, повторное нажатие разворачивает его."]),
+            Step(section: .overview, spot: ["overview.exits"], extra: s.noServers ? [] : ["overview.refresh"], title: "Серверы",
+                 lines: s.noServers
+                     ? ["Здесь появятся ваши серверы VPN: IP, статус и задержка.", "Добавьте их на вкладке VPN."]
+                     : ["Ваши серверы VPN: IP, статус и задержка.", "«Проверить» заново проверяет их все."]),
             Step(section: .overview, spot: ["overview.traffic"], title: "Трафик",
                  lines: ["Сколько идёт через серверы сейчас, загрузка и отдача, кто качает больше всего.",
                          "График разбит по серверам; 5М, 15М и 1Ч меняют период."]),
@@ -71,7 +104,8 @@ enum Onboarding {
                          "«По умолчанию» значит, что своего правила нет. Фильтр у заголовка покажет только нужный статус."]),
             Step(section: .apps, spot: ["apps.default"], title: "Остальные приложения",
                  lines: ["Сюда идут все программы без своего правила.",
-                         "Это тот же маршрут по умолчанию, что и на главном экране: поменяете здесь — поменяется и там."]),
+                         "Это тот же маршрут по умолчанию, что и на главном экране: поменяете здесь — поменяется и там.",
+                         "Надёжнее всего: весь трафик через сервер, нужное — напрямую. Часть трафика программ идёт через системные процессы macOS, и правило для самой программы его не ловит."]),
             Step(section: .apps, spot: ["apps.rescan"], title: "Обновить список",
                  lines: ["Только что установили программу? Нажмите — и она появится в списке."]),
         ]
@@ -88,15 +122,13 @@ enum Onboarding {
             Step(section: .sites, spot: ["web.newGroup"], title: "Новая группа",
                  lines: ["Создайте свою группу: название, домены и маршрут."]),
             Step(section: .sites, spot: ["web.presets"], title: "Готовые наборы",
-                 lines: ["YouTube, Госуслуги, банки и другие популярные сайты уже собраны. Нажмите набор, проверьте маршрут и сохраните.",
+                 lines: ["Telegram Web, YouTube, ChatGPT, Claude, «Белые списки» и другие уже собраны. Нажмите набор, проверьте маршрут и сохраните.",
                          "Добавленный набор пропадает из этого списка."]),
         ]
         case .exits: return [
             Step(section: .exits, spot: ["vpn.add"], title: "Добавить сервер",
-                 lines: ["Добавьте сервер, через который пойдёт трафик.",
-                         "Подписка: ссылка https://… от вашего VPN-сервиса, серверы из неё появятся сами.",
-                         "Сервер: одна ссылка vless://, hysteria2://, tuic://, anytls://, trojan://, ss://, vmess:// или wireguard://.",
-                         "Прокси: «IP:порт:логин:пароль»."]),
+                 lines: ["Добавьте сервер, через который пойдёт трафик."] + addServerLines
+                     + ["«Авто-группа» объединяет несколько серверов и сама переключается на рабочий."]),
             Step(section: .exits, spot: ["vpn.summary"], extra: ["vpn.checkAll"], title: "Сводка и «Проверить все»",
                  lines: ["Сколько серверов в работе из общего числа.",
                          "«Проверить все» заново меряет задержку и IP у каждого сервера. Когда VPN выключен, Lanes меряет пинг до сервера."]),
@@ -110,7 +142,8 @@ enum Onboarding {
             Step(section: .exits, spot: ["vpn.card"], extra: ["vpn.cardCheck", "vpn.cardEdit"], title: "Карточка сервера",
                  lines: ["Задержка, внешний IP и протокол; «Используют» — кто идёт через этот сервер.",
                          "Внизу: ↻ проверить связь (или пинг, когда VPN выключен) и ✎ изменить. Булавка закрепит сервер первым в списке."]),
-            Step(section: .exits, spot: ["vpn.groups"], fallback: ["vpn.add"], title: "Авто-группы",
+            // Only while there is one; otherwise the «Добавить сервер» step above already tells about it.
+            Step(section: .exits, spot: ["vpn.groups"], title: "Авто-группы",
                  lines: ["Авто-группа объединяет несколько серверов: Lanes держит рабочий и сам переключается, если он перестал отвечать.",
                          "Создаётся через «Добавить сервер» → «Авто-группа». Выбирайте её как обычный сервер."]),
         ]
@@ -131,8 +164,45 @@ enum Onboarding {
         }
     }
 
-    static var fullTour: [Step] { [welcome] + pages.flatMap { steps(for: $0) } }
-    static func pageTour(_ page: Section) -> [Step] { steps(for: page).filter { !$0.fullOnly } }
+    /// The welcome, what is missing (the service, a server), then every screen. A screen's step that lights the same
+    /// control as a setup step is left out: the setup step has already said it.
+    static func fullTour(_ s: TourSetup) -> [Step] {
+        let first = setupSteps(s)
+        let lit = Set(first.flatMap(\.spot))
+        return [welcome] + first + pages.flatMap { steps(for: $0, s) }.filter { !$0.spot.contains(where: lit.contains) }
+    }
+    static func pageTour(_ page: Section, _ s: TourSetup) -> [Step] { steps(for: page, s).filter { !$0.fullOnly } }
+}
+
+/// What a new user still has to do, read from the model when a tour starts.
+struct TourSetup: Equatable {
+    var serviceMissing = false
+    var noServers = false
+    var noApps = false
+
+    init() {}
+
+    @MainActor init(_ model: AppModel?) {
+        guard let model else { return }
+        serviceMissing = !model.helperInstalled
+        noServers = model.plan.exits.isEmpty
+        noApps = model.plan.apps.isEmpty
+    }
+}
+
+/// Tours wait this long after their overlay appeared before anything shows, so the dim and the card come in together
+/// once the window has settled (the mode chooser has faded out, the screens are laid out).
+enum TourTiming {
+    static let settle: TimeInterval = 0.7
+
+    /// Starts `action` once `appeared` is `settle` seconds old (at once when it already is).
+    @MainActor static func afterSettle(since appeared: Date, _ action: @escaping @MainActor () -> Void) {
+        let wait = max(0, settle - Date().timeIntervalSince(appeared))
+        Task { @MainActor in
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            action()
+        }
+    }
 }
 
 /// Bottom tab bar geometry, as `TabBar` in LanesApp.swift lays it out. Keep the two in step.
@@ -201,6 +271,8 @@ private struct TourAnchorModifier: ViewModifier {
     let outset: EdgeInsets
     let pad: CGFloat
     @State private var key = UUID()
+    /// Off inside the mode chooser's previews: their scaled copies of the screens must not be lit by a tour.
+    @Environment(\.tourAnchorsOn) private var on
 
     struct Sample: Equatable {
         var id: String?
@@ -208,16 +280,29 @@ private struct TourAnchorModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: Sample.self) { proxy in
-                let f = proxy.frame(in: .global)
-                return Sample(id: id, frame: CGRect(x: f.minX - outset.leading, y: f.minY - outset.top,
-                                                    width: f.width + outset.leading + outset.trailing,
-                                                    height: f.height + outset.top + outset.bottom))
-            } action: { s in
-                TourAnchors.shared.set(s.id, key: key, frame: s.frame, radius: radius, pad: pad)
-            }
-            .onDisappear { TourAnchors.shared.set(nil, key: key, frame: .zero) }
+        if on {
+            content
+                .onGeometryChange(for: Sample.self) { proxy in
+                    let f = proxy.frame(in: .global)
+                    return Sample(id: id, frame: CGRect(x: f.minX - outset.leading, y: f.minY - outset.top,
+                                                        width: f.width + outset.leading + outset.trailing,
+                                                        height: f.height + outset.top + outset.bottom))
+                } action: { s in
+                    TourAnchors.shared.set(s.id, key: key, frame: s.frame, radius: radius, pad: pad)
+                }
+                .onDisappear { TourAnchors.shared.set(nil, key: key, frame: .zero) }
+        } else {
+            content
+        }
+    }
+}
+
+private struct TourAnchorsOnKey: EnvironmentKey { static let defaultValue = true }
+extension EnvironmentValues {
+    /// False under views that only picture the app (the mode chooser's previews): their controls are no tour anchors.
+    var tourAnchorsOn: Bool {
+        get { self[TourAnchorsOnKey.self] }
+        set { self[TourAnchorsOnKey.self] = newValue }
     }
 }
 
@@ -348,8 +433,8 @@ final class TourCenter: ObservableObject {
         ticket += 1
         startSection = model.section
         switch scope {
-        case .full: steps = Onboarding.fullTour
-        case .page(let p): steps = Onboarding.pageTour(p)
+        case .full: steps = Onboarding.fullTour(TourSetup(model))
+        case .page(let p): steps = Onboarding.pageTour(p, TourSetup(model))
         }
         index = -1
         hop = nil
@@ -515,8 +600,13 @@ struct OnboardingOverlay: View {
     @AppStorage(Onboarding.doneKey) private var done = false
     @Environment(\.lanesSplashVisible) private var splashVisible
     @ObservedObject private var center = TourCenter.shared
+    /// When this overlay appeared: right after the mode chooser, the tour waits for the chooser to fade out.
+    @State private var appeared = Date()
 
     var body: some View {
+        // The dim and the card come in together, once the first step is found; until then the window only stops
+        // taking clicks (nothing dark without a card, nothing clickable under a tour about to show).
+        let visible = center.scope != nil && center.index >= 0
         ZStack {
             // Always laid out, so the tour knows the window's frame before its first step.
             // Same shape as the tour view's own reader (a GeometryReader past the safe area), so both see one frame.
@@ -526,16 +616,22 @@ struct OnboardingOverlay: View {
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
-            if center.scope != nil {
+            if visible {
                 OnboardingTourView()
                     .transition(.opacity)
+            } else if center.scope != nil {
+                Color.clear.contentShape(Rectangle()).onTapGesture {}.ignoresSafeArea()
             }
         }
-        .animation(.easeInOut(duration: 0.3), value: center.scope != nil)
-        .onAppear { center.model = model }
+        .animation(.easeInOut(duration: 0.3), value: visible)
+        .onAppear { center.model = model; appeared = Date() }
         .onChange(of: !done && !splashVisible, initial: true) { _, due in
             center.model = model
-            if due && center.scope != .full { center.start(.full) }
+            guard due else { return }
+            TourTiming.afterSettle(since: appeared) {
+                guard !UserDefaults.standard.bool(forKey: Onboarding.doneKey), center.scope != .full else { return }
+                center.start(.full)
+            }
         }
     }
 }
@@ -776,7 +872,11 @@ private struct OnboardingTourView: View {
                 }
                 .foregroundStyle(Theme.accent)
                 .lineLimit(1)
-                if center.scope == .full, let n = Onboarding.pages.firstIndex(of: s) {
+                if step?.setup == true {
+                    Text(L("Перед началом"))
+                        .font(Theme.ui(10, .medium)).foregroundStyle(Theme.text2)
+                        .lineLimit(1)
+                } else if center.scope == .full, let n = Onboarding.pages.firstIndex(of: s) {
                     Text(L("Экран \(n + 1) из \(Onboarding.pages.count)"))
                         .font(Theme.ui(10, .medium)).foregroundStyle(Theme.text2)
                         .lineLimit(1)
@@ -847,19 +947,11 @@ private struct OnboardingTourView: View {
     /// One dot per step of the screen on show.
     private var dots: some View {
         let list = center.pageSteps
-        let pos = (list.firstIndex(of: center.index) ?? 0) + 1
         return HStack(spacing: 6) {
-            ForEach(list, id: \.self) { i in
-                Capsule()
-                    .fill(i == center.index ? Theme.accent : Theme.lineStrong)
-                    .frame(width: i == center.index ? 16 : 6, height: 6)
-                    .shadow(color: i == center.index ? Theme.accent.opacity(0.6) : .clear, radius: 4)
-                    .contentShape(Rectangle().inset(by: -4))
-                    .onTapGesture { center.jump(to: i) }
+            ForEach(Array(list.enumerated()), id: \.element) { n, i in
+                TourDot(current: i == center.index, number: n + 1, count: list.count) { center.jump(to: i) }
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(list.isEmpty ? "" : L("Шаг \(pos) из \(list.count)"))
     }
 
     /// Hidden copies of every step's card at the card's width; their heights size the visible card.
@@ -1024,6 +1116,30 @@ private struct CaretShape: Shape {
 
 private extension Edge {
     var isVertical: Bool { self == .top || self == .bottom }
+}
+
+// MARK: - Step dot
+
+/// One step dot on a tour card (both tours): a button that jumps to the step, read out as «Шаг N из M».
+struct TourDot: View {
+    var current: Bool
+    var number: Int
+    var count: Int
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Capsule()
+                .fill(current ? Theme.accent : Theme.lineStrong)
+                .frame(width: current ? 16 : 6, height: 6)
+                .shadow(color: current ? Theme.accent.opacity(0.6) : .clear, radius: 4)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle().inset(by: -3))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L("Шаг \(number) из \(count)"))
+        .accessibilityAddTraits(current ? .isSelected : [])
+    }
 }
 
 // MARK: - «?» button

@@ -22,14 +22,12 @@ extension L10nTable {
         // Tour: Dashboard
         ("Включение и kill switch", "Power and kill switch"),
         ("Большая кнопка включает VPN — с ней начинают действовать все правила Lanes.", "The big button turns the VPN on — that is when all Lanes rules start to work."),
-        ("Kill switch закрывает интернет, пока VPN выключен, чтобы ничего не ушло мимо него.", "The kill switch closes the internet while the VPN is off, so nothing slips past it."),
+        ("Kill switch закрывает интернет, пока VPN выключен, чтобы ничего не ушло мимо него.", "The kill switch blocks the internet while the VPN is off, so nothing slips past it."),
         ("Сюда идут приложения без своего правила.", "Apps without a rule of their own go here."),
-        ("Справа выберите сервер VPN, «Напрямую» или «Блокировать». Ниже — состояние компонентов и сколько правил задано.", "On the right, pick a VPN server, “Direct” or “Block”. Below: the state of the components and how many rules you have."),
         ("Приложения с правилом", "Apps with a rule"),
         ("Все приложения, которым вы выбрали сервер, и их скорость прямо сейчас.", "Every app you picked a server for, with its speed right now."),
-        ("Фильтр оставляет нужный статус, «Трафик» меняет порядок: сначала быстрые или сначала тихие.", "The filter keeps one status; “Traffic” flips the order: busiest first or quietest first."),
         ("Ваши серверы VPN: IP, статус и задержка.", "Your VPN servers: IP, status and latency."),
-        ("«Обновить» проверяет их все заново.", "“Refresh” checks them all again."),
+        ("«Проверить» заново проверяет их все.", "“Check” checks them all again."),
         ("Сколько идёт через серверы сейчас, загрузка и отдача, кто качает больше всего.", "How much goes through the servers right now, download and upload, and who uses the most."),
         ("График разбит по серверам; 5М, 15М и 1Ч меняют период.", "The chart is split by server; 5M, 15M and 1H change the period."),
 
@@ -55,7 +53,6 @@ extension L10nTable {
         ("Список доменов, маршрут и программы, в которых правило действует. Там же группу можно удалить.", "The domain list, the route and the apps the rule works in. You can delete the group there too."),
         ("Создайте свою группу: название, домены и маршрут.", "Make your own group: a name, domains and a route."),
         ("Готовые наборы", "Ready-made sets"),
-        ("YouTube, Госуслуги, банки и другие популярные сайты уже собраны. Нажмите набор, проверьте маршрут и сохраните.", "YouTube, Gosuslugi, banks and other popular sites are already collected. Click a set, check its route and save."),
         ("Добавленный набор пропадает из этого списка.", "A set you have added leaves this list."),
 
         // Tour: VPN
@@ -63,9 +60,9 @@ extension L10nTable {
         ("Подписка: ссылка https://… от вашего VPN-сервиса, серверы из неё появятся сами.", "Subscription: an https://… link from your VPN service; its servers appear by themselves."),
         ("Сервер: одна ссылка vless://, hysteria2://, tuic://, anytls://, trojan://, ss://, vmess:// или wireguard://.", "Server: a single vless://, hysteria2://, tuic://, anytls://, trojan://, ss://, vmess:// or wireguard:// link."),
         ("Прокси: «IP:порт:логин:пароль».", "Proxy: “IP:port:login:password”."),
-        ("Сводка и «Проверить все»", "Summary and “Refresh all”"),
+        ("Сводка и «Проверить все»", "Summary and “Check all”"),
         ("Сколько серверов в работе из общего числа.", "How many servers are working out of the total."),
-        ("«Проверить все» заново меряет задержку и IP у каждого сервера. Когда VPN выключен, Lanes меряет пинг до сервера.", "“Refresh all” measures every server’s latency and IP again. While the VPN is off, Lanes measures the ping to the server."),
+        ("«Проверить все» заново меряет задержку и IP у каждого сервера. Когда VPN выключен, Lanes меряет пинг до сервера.", "“Check all” measures every server’s latency and IP again. While the VPN is off, Lanes measures the ping to the server."),
         ("Полоска показывает остаток трафика, сколько использовано и до какого числа действует подписка.", "The strip shows the traffic left, how much is used and until when the subscription is valid."),
         ("«Обновить» заново загружает список серверов.", "“Refresh” downloads the server list again."),
         ("«Нет в подписке» — сервер, который подписка больше не выдаёт. Он остался, потому что его используют; его можно удалить.", "“Not in subscription” marks a server the subscription no longer lists. It stayed because something uses it; you can delete it."),

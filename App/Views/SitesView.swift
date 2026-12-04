@@ -37,7 +37,7 @@ struct SitesView: View {
                 .tourAnchor("web.presets", radius: Theme.cardRadius)
             }
             if model.plan.sites.isEmpty {
-                Card { EmptyHint(text: "Групп пока нет. Например: YouTube → нужный сервер, Госуслуги → напрямую с вашего IP.") }
+                Card { EmptyHint(text: "Групп пока нет. Например: YouTube → нужный сервер, ваш банк → напрямую с вашего IP.") }
             }
             GeometryReader { geo in
                 let columns = geo.size.width >= Self.twoColumnWidth ? 2 : 1
@@ -436,6 +436,7 @@ struct SiteEditor: View {
     @State var site: SiteRoute
     @State private var domainsText = ""
     @State private var everywhere = true
+    @State private var confirmDelete = false
     @FocusState private var domainsFocused: Bool
 
     init(site: SiteRoute) {
@@ -564,7 +565,13 @@ struct SiteEditor: View {
             }
             HStack {
                 if model.plan.sites.contains(where: { $0.id == site.id }) {
-                    Button(L("Удалить")) { model.deleteSite(site.id); dismiss() }.buttonStyle(OutlineButtonStyle(color: Theme.danger))
+                    // Asks first, like deleting a server: the rule and its domains are gone for good.
+                    Button(L("Удалить")) { confirmDelete = true }.buttonStyle(OutlineButtonStyle(color: Theme.danger))
+                        .confirmationDialog(L("Удалить группу сайтов?"), isPresented: $confirmDelete) {
+                            Button(L("Удалить"), role: .destructive) { model.deleteSite(site.id); dismiss() }
+                        } message: {
+                            Text(L("Правило и список доменов удалятся. Эти сайты пойдут по правилу своей программы."))
+                        }
                 }
                 Spacer()
                 Button(L("Отмена")) { dismiss() }.buttonStyle(OutlineButtonStyle())

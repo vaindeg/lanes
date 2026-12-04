@@ -7,22 +7,54 @@ struct ScreenHeader: View {
     var trailing: AnyView? = nil
     @Environment(AppModel.self) var model
 
-    /// The screen's name is no longer shown (the tab bar says where you are); the row stays only for actions and errors.
+    /// The screen's name is no longer shown (the tab bar says where you are); the row stays only for actions.
+    /// Errors go in `ErrorBanner` over the screen, so the layout does not jump when one comes.
     var body: some View {
-        if trailing != nil || model.lastError != nil {
-            row
+        if let trailing {
+            HStack(alignment: .center) {
+                Spacer()
+                trailing
+            }
         }
     }
+}
 
-    private var row: some View {
-        HStack(alignment: .center) {
-            Spacer()
+/// The last error, floating over the top of the screen (nothing below moves): up to 3 lines, the whole text
+/// selectable and in the tooltip; × hides it.
+struct ErrorBanner: View {
+    @Environment(AppModel.self) var model
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+        ZStack {
             if let error = model.lastError {
-                Text(L(error)).font(Theme.ui(11)).foregroundStyle(Theme.danger).lineLimit(1).truncationMode(.tail).frame(maxWidth: 420, alignment: .trailing)
-                    .help(L(error))
+                let text = L(error)
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundStyle(Theme.danger)
+                        .padding(.top, 1)
+                    Text(text).font(Theme.ui(11.5)).foregroundStyle(Theme.text)
+                        .lineLimit(3).truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .help(text)
+                    Button { model.lastError = nil } label: {
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.text2)
+                            .frame(width: 18, height: 18).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("Скрыть"))
+                    .accessibilityLabel(L("Скрыть"))
+                }
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(shape.fill(Theme.danger.opacity(0.07)).background(shape.fill(Theme.panel)))
+                .overlay(shape.strokeBorder(Theme.danger.opacity(0.35), lineWidth: 1))
+                .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+                .frame(maxWidth: 720)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-            if let trailing { trailing }
         }
+        .animation(.easeOut(duration: 0.2), value: model.lastError)
     }
 }
 
@@ -35,11 +67,17 @@ struct OverviewView: View {
     /// Natural height of the default-route card; the apps and outputs card below it is cut to whole rows.
     @State private var routeNatural: CGFloat = 150
     @State private var refreshingExits = false
+    /// App speeds the traffic order is taken from: renewed every 10 s (and on a click), so rows don't jump every poll.
+    @State private var sortRates: [String: Double] = [:]
+    @State private var sortRatesAt = Date.distantPast
     private let ranges: [(String, TimeInterval)] = [("5М", 300), ("15М", 900), ("1Ч", 3600)]
 
     var body: some View {
         VStack(spacing: Theme.gap) {
             ScreenHeader(title: "Обзор")
+            if SetupBanner.needed(model) {
+                SetupBanner { model.section = .exits }
+            }
             GeometryReader { geo in
                 // Traffic gets ~43% of the height (300 pt at 1180×780); the top row the rest.
                 let trafficH = min(440, max(260, geo.size.height * 0.43))
@@ -80,6 +118,14 @@ struct OverviewView: View {
         }
         .tracksProtectionClock()
         .tourAnchor("page.overview")
+        .onChange(of: model.appRates, initial: true) { _, rates in
+            if Date().timeIntervalSince(sortRatesAt) >= 10 { takeSortRates(rates) }
+        }
+    }
+
+    private func takeSortRates(_ rates: [String: Double]) {
+        sortRates = rates
+        sortRatesAt = Date()
     }
 
     private var glowColor: (Color, Double) {
@@ -222,10 +268,11 @@ struct OverviewView: View {
         .overviewSurface()
     }
 
-    /// Every app with a rule, filtered by status and sorted by current speed (then name); the list scrolls.
+    /// Every app with a rule, filtered by status and sorted by speed (then name); the list scrolls.
     private var appsColumn: some View {
-        // Below 1 KB/s the row shows "—": such apps sort by name among themselves.
-        let rate = { (r: AppRoute) -> Double in let v = model.appRates[r.bundlePath] ?? 0; return v >= 1024 ? v : 0 }
+        // Below 1 KB/s the row shows "—": such apps sort by name among themselves. The speeds are a 10 s snapshot,
+        // so the order holds still while the numbers in the rows stay live.
+        let rate = { (r: AppRoute) -> Double in let v = sortRates[r.bundlePath] ?? 0; return v >= 1024 ? v : 0 }
         let rank = { (r: AppRoute) -> Int in
             switch r.target {
             case .exit(let id): return model.orderedExits.firstIndex { $0.id == id } ?? 9_000
@@ -254,7 +301,7 @@ struct OverviewView: View {
                 }
             }
             if model.plan.apps.isEmpty {
-                EmptyHint(text: "Назначьте приложению сервер на вкладке Apps")
+                EmptyHint(text: "Правила для приложений задаются на вкладке «Приложения». Надёжнее всего: весь трафик через сервер, нужное — напрямую.")
             } else {
                 // No scroll indicator: it would run over the traffic column at the right edge.
                 ScrollView {
@@ -274,13 +321,14 @@ struct OverviewView: View {
 
     /// A click picks the order; a second click on the same one reverses it. Traffic starts with the busiest.
     private func pickSort(_ key: AppSort) {
+        takeSortRates(model.appRates)
         if appSort == key { appSortAscending.toggle() } else {
             appSort = key
             appSortAscending = key == .status
         }
     }
 
-    /// Every exit, in the VPN tab's order; «Обновить» re-checks them all.
+    /// Every exit, in the VPN tab's order; «Проверить» re-checks them all.
     private var exitsColumn: some View {
         VStack(alignment: .leading, spacing: 0) {
             columnTitle("Серверы", count: model.plan.exits.count) {
@@ -328,7 +376,7 @@ struct OverviewView: View {
                 } else {
                     Image(systemName: "arrow.clockwise").font(.system(size: 9, weight: .bold))
                 }
-                Text(L("Обновить").uppercased()).font(Theme.ui(9, .semibold)).tracking(1).lineLimit(1)
+                Text(L("Проверить").uppercased()).font(Theme.ui(9, .semibold)).tracking(1).lineLimit(1)
             }
             .foregroundStyle(refreshingExits ? Theme.text2 : Theme.accent)
             .padding(.horizontal, 8).frame(height: 20)
@@ -340,7 +388,7 @@ struct OverviewView: View {
         .buttonStyle(.plain)
         .disabled(refreshingExits)
         .help(L("Проверить все серверы заново: задержку и IP"))
-        .accessibilityLabel(L("Обновить") + ": " + L("Серверы").lowercased())
+        .accessibilityLabel(L("Проверить") + ": " + L("Серверы").lowercased())
         .accessibilityValue(refreshingExits ? L("идёт проверка") : "")
         .tourAnchor("overview.refresh", radius: 5, onEdge: true)
     }
@@ -537,19 +585,44 @@ struct SummaryExitRow: View {
     }
 }
 
+/// What a new user still has to do, on «Обзор» and «Главная»: install the service first, then add a server.
 struct SetupBanner: View {
     @Environment(AppModel.self) var model
+    /// Opens adding a server (the VPN tab in the advanced mode, the add sheet in the simple one).
+    var addServer: () -> Void
+
+    static func needed(_ model: AppModel) -> Bool { !model.helperInstalled || model.plan.exits.isEmpty }
+
     var body: some View {
+        let service = !model.helperInstalled
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-            Text(L("Служба не установлена").uppercased()).font(Theme.ui(11, .bold)).tracking(1).foregroundStyle(Theme.warning)
-            Text(L("Без неё правила не действуют. Установка — одна команда в Терминале.")).font(Theme.ui(11)).foregroundStyle(Theme.text2)
-            Spacer()
-            Button(L("Как установить")) { model.section = .system }.buttonStyle(OutlineButtonStyle(color: Theme.warning))
+            Text(L(service ? "Служба не установлена" : "Серверов пока нет").uppercased())
+                .font(Theme.ui(11, .bold)).tracking(1).foregroundStyle(Theme.warning)
+                .lineLimit(1).fixedSize()
+            Text(L(service ? "Без неё VPN не включится. Пароль от Mac спросит macOS." : "Добавьте подписку или ссылку на сервер, чтобы VPN было куда подключаться."))
+                .font(Theme.ui(11)).foregroundStyle(Theme.text2)
+                .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            if service {
+                Button {
+                    model.installHelperWithPrompt()
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.installingHelper { ProgressView().controlSize(.mini).tint(Theme.warning) }
+                        Text(L("Установить службу")).lineLimit(1).fixedSize()
+                    }
+                }
+                .buttonStyle(OutlineButtonStyle(color: Theme.warning))
+                .disabled(model.installingHelper)
+            } else {
+                Button(action: addServer) { Text(L("Добавить сервер")).lineLimit(1).fixedSize() }
+                    .buttonStyle(OutlineButtonStyle(color: Theme.warning))
+            }
         }
-        .padding(.horizontal, 14).frame(height: 42)
+        .padding(.horizontal, 14).frame(minHeight: 42)
         .background(Theme.warning.opacity(0.07), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
         .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(Theme.warning.opacity(0.35), lineWidth: 1))
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -686,7 +759,7 @@ struct TrafficChart: View {
             let step = Self.niceStep(top / 4)
             let ticks = stride(from: 0.0, through: top, by: step).map { $0 }
             let start = now.addingTimeInterval(-range)
-            let timeFormat = Date.FormatStyle.dateTime.hour().minute()
+            let timeFormat = Date.FormatStyle.dateTime.hour().minute().locale(Lang.locale)
             Canvas { ctx, size in
                 let plot = CGRect(x: Self.labelWidth, y: 4, width: max(1, size.width - Self.labelWidth),
                                   height: max(1, size.height - Self.axisHeight - 4))

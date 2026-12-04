@@ -54,6 +54,23 @@ enum Theme {
     static func mono(_ size: CGFloat) -> Font { .system(size: size, design: .monospaced) }
 }
 
+extension Lang {
+    /// Dates and times in the interface language, with the system's region (its date order and 12/24 h clock).
+    static var locale: Locale {
+        let region = Locale.current.region?.identifier
+        let base = current == "zh" ? "zh-Hans" : current
+        return Locale(identifier: region.map { "\(base)_\($0)" } ?? base)
+    }
+
+    /// "5 мин. назад", "5 min ago", "5分钟前".
+    static func relative(_ date: Date, to now: Date = Date()) -> String {
+        let f = RelativeDateTimeFormatter()
+        f.locale = locale
+        f.unitsStyle = .short
+        return f.localizedString(for: date, relativeTo: now)
+    }
+}
+
 extension Color {
     init(hex: UInt32, alpha: Double = 1) {
         self.init(.sRGB, red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
