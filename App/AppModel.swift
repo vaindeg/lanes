@@ -66,16 +66,18 @@ enum Section: String, CaseIterable, Identifiable {
         case .system: return "Настройки"
         }
     }
-    /// Tab bar label: the same English words in both languages (owner's choice).
+    /// Tab bar label, in the interface language. English keeps the owner's short words ("Web", not "Websites").
     var tabTitle: String {
+        let t: (ru: String, en: String, zh: String)
         switch self {
-        case .overview: return "Dashboard"
-        case .apps: return "Apps"
-        case .sites: return "Web"
-        case .exits: return "VPN"
-        case .log: return "Log"
-        case .system: return "Settings"
+        case .overview: t = ("Обзор", "Dashboard", "概览")
+        case .apps: t = ("Приложения", "Apps", "应用")
+        case .sites: t = ("Сайты", "Web", "网站")
+        case .exits: t = ("VPN", "VPN", "VPN")
+        case .log: t = ("Журнал", "Log", "日志")
+        case .system: t = ("Настройки", "Settings", "设置")
         }
+        return Lang.isEN ? t.en : (Lang.isZH ? t.zh : t.ru)
     }
     var icon: String {
         switch self {
@@ -268,6 +270,8 @@ final class AppModel {
     private(set) var tunnelBypassed = false
 
     private let preview: Bool
+    /// New versions from GitHub Releases (see Updater.swift).
+    let updater: Updater
     private var pollTask: Task<Void, Never>?
     private var tick = 0
     /// The poll's clock, observed: views and states that depend on elapsed time (the apply grace, the alert delay,
@@ -326,10 +330,14 @@ final class AppModel {
 
     init(preview: Bool = false) {
         self.preview = preview
+        updater = Updater(preview: preview)
         guard !preview else { return }
+        updater.helperInstalled = { [weak self] in self?.helperInstalled ?? false }
+        updater.start()
         load()
         committedSent = sentPlan
         detectLegacy()
+        refreshWhitelistGroup()
         catalog = AppCatalog.scan()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.wokeAt = Date() }
@@ -351,6 +359,23 @@ final class AppModel {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
+    }
+
+    /// A «Белые списки» group made from the preset by an earlier version gets the domains added to the list since
+    /// (the user's own additions stay; nothing is removed). The simple mode reads the list directly.
+    private func refreshWhitelistGroup() {
+        let current = RussianWhitelist.domains
+        let missing: (SiteRoute) -> [String] = { site in
+            let have = Set(site.domains)
+            return current.filter { !have.contains($0) }
+        }
+        guard plan.sites.contains(where: { $0.name == RussianWhitelist.groupName && !missing($0).isEmpty }) else { return }
+        _ = update("Белые списки дополнены новыми сайтами", plan: { p in
+            for i in p.sites.indices where p.sites[i].name == RussianWhitelist.groupName {
+                let room = max(0, HelperLimits.domainsPerSite - p.sites[i].domains.count)
+                p.sites[i].domains += missing(p.sites[i]).prefix(room)
+            }
+        })
     }
 
     // MARK: Earlier versions
@@ -1477,6 +1502,25 @@ final class AppModel {
     var emergencyCommand: String { "sudo " + Self.shellQuoted(recoveryScript("emergency-off.sh", rootCopy: HelperPaths.emergencyOff)) }
     var uninstallCommand: String { "sudo " + Self.shellQuoted(recoveryScript("uninstall.sh", rootCopy: HelperPaths.uninstall)) }
     /// Single quotes: the shell expands nothing inside them (`$`, backticks, `"` in a folder name stay literal).
+    /// Installs or updates the service through the macOS password prompt, without the Terminal.
+    private(set) var installingHelper = false
+    func installHelperWithPrompt() {
+        guard !installingHelper else { return }
+        installingHelper = true
+        let script = Self.shellQuoted(script("install.sh"))
+        Task {
+            defer { installingHelper = false }
+            do {
+                try await Updater.runAsAdmin(script, prompt: L("Lanes устанавливает системную службу. Введите пароль администратора."))
+                log(.ok, "Служба установлена")
+                refreshHelper()
+            } catch Updater.UpdateError.cancelled {
+            } catch {
+                lastError = L("Служба не установлена") + ": " + ((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+            }
+        }
+    }
+
     static func shellQuoted(_ path: String) -> String { "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
     func copy(_ text: String) {

@@ -372,7 +372,7 @@ private struct SimpleTourView: View {
         HStack(alignment: .center, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: center.scope == .settings ? "gearshape" : "house").font(.system(size: 11, weight: .semibold))
-                Text((center.scope == .settings ? "Settings" : "Home").uppercased()).font(Theme.ui(10, .bold)).tracking(1.1)
+                Text(SimpleTabBar.title(center.scope == .settings ? .system : .overview).uppercased()).font(Theme.ui(10, .bold)).tracking(1.1)
             }
             .foregroundStyle(Theme.accent)
             .lineLimit(1)

@@ -411,10 +411,17 @@ struct SimpleTabBar: View {
                         .frame(width: max(0, (geo.size.width - strip) / 2 - 22), alignment: .trailing)
                         .padding(.trailing, TabBarAlert.cornerInset)
                         .frame(maxWidth: .infinity, alignment: .trailing)
+                } else if UpdateCorner.shows(model.updater) {
+                    TabBarUpdate()
+                        .frame(width: max(0, (geo.size.width - strip) / 2 - 12), alignment: .trailing)
+                        .padding(.trailing, TabBarAlert.cornerInset)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
                 }
             }
             .frame(height: geo.size.height)
             .animation(.spring(response: 0.42, dampingFraction: 0.86), value: model.section)
+            .animation(.spring(response: 0.5, dampingFraction: 0.9), value: UpdateCorner.shows(model.updater))
         }
         .frame(height: 58)
         .frame(maxWidth: .infinity)
@@ -428,7 +435,10 @@ struct SimpleTabBar: View {
         return nil
     }
 
-    static func title(_ tab: Section) -> String { tab == .overview ? "Home" : tab.tabTitle }
+    static func title(_ tab: Section) -> String {
+        guard tab == .overview else { return tab.tabTitle }
+        return Lang.isEN ? "Home" : (Lang.isZH ? "首页" : "Главная")
+    }
     static func icon(_ tab: Section) -> String { tab == .overview ? "house" : tab.icon }
 }
 

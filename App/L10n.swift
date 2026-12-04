@@ -123,10 +123,10 @@ enum L10n {
     }
 
     /// Russian → English. Keys with "%@" are templates.
-    static let table: [(String, String)] = L10nTable.pairs + L10nTable.vpnPairs + L10nTable.brandPairs + L10nTable.menuPairs + L10nTable.modePairs + L10nTable.migratePairs
+    static let table: [(String, String)] = L10nTable.pairs + L10nTable.vpnPairs + L10nTable.brandPairs + L10nTable.menuPairs + L10nTable.modePairs + L10nTable.migratePairs + L10nTable.updatePairs
 
     /// Russian → Simplified Chinese, parallel to `table` (same keys; see L10nTableZH*.swift).
-    static let zhTable: [(String, String)] = L10nTable.zhPairs + L10nTable.zhVPNPairs + L10nTable.zhBrandPairs + L10nTable.zhMenuPairs + L10nTable.zhModePairs + L10nTable.zhMigratePairs
+    static let zhTable: [(String, String)] = L10nTable.zhPairs + L10nTable.zhVPNPairs + L10nTable.zhBrandPairs + L10nTable.zhMenuPairs + L10nTable.zhModePairs + L10nTable.zhMigratePairs + L10nTable.zhUpdatePairs
 
     /// What the Chinese translator works from: every key of `table`, in Chinese, or in English while a key has no
     /// Chinese yet.

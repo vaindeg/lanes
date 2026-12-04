@@ -432,6 +432,9 @@ enum DomainName {
 
     /// "co.uk", "com.ru", "msk.ru": a whole zone, not a site. (Single labels like "com" never normalise.)
     static func isPublicSuffix(_ domain: String) -> Bool {
+        // Run by one owner each, and real sites themselves: gov.ru (the Russian state's sites, kremlin.ru aside)
+        // and edu.ru (the federal education portal and the state's school sites).
+        if ["gov.ru", "edu.ru"].contains(domain) { return false }
         let labels = domain.split(separator: ".").map(String.init)
         return labels.count == 2 && secondLevelSuffixes.contains(labels[0]) && labels[1].count == 2
     }

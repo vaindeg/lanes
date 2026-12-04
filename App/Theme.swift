@@ -197,7 +197,13 @@ extension String {
 }
 
 struct PrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
+    func makeBody(configuration: Configuration) -> some View { Rendered(configuration: configuration) }
+
+    /// A switched-off button is dimmed, so it never looks clickable.
+    private struct Rendered: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var enabled
+        var body: some View {
         configuration.label
             .font(Theme.ui(11, .bold)).tracking(1)
             .textCase(.uppercase)
@@ -205,13 +211,21 @@ struct PrimaryButtonStyle: ButtonStyle {
             .lineLimit(1).fixedSize()
             .padding(.horizontal, 14).frame(height: 30)
             .background(Theme.accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: Theme.controlRadius))
-            .shadow(color: Theme.accent.opacity(0.35), radius: 8)
+            .shadow(color: Theme.accent.opacity(enabled ? 0.35 : 0), radius: 8)
+            .opacity(enabled ? 1 : 0.4)
+        }
     }
 }
 
 struct OutlineButtonStyle: ButtonStyle {
     var color: Color = Theme.text
-    func makeBody(configuration: Configuration) -> some View {
+    func makeBody(configuration: Configuration) -> some View { Rendered(configuration: configuration, color: color) }
+
+    private struct Rendered: View {
+        let configuration: Configuration
+        let color: Color
+        @Environment(\.isEnabled) private var enabled
+        var body: some View {
         configuration.label
             .font(Theme.ui(11, .semibold)).tracking(1)
             .textCase(.uppercase)
@@ -220,6 +234,8 @@ struct OutlineButtonStyle: ButtonStyle {
             .padding(.horizontal, 14).frame(height: 30)
             .background(configuration.isPressed ? Theme.field : Color.clear, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
             .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius).strokeBorder(Theme.lineStrong, lineWidth: 1))
+            .opacity(enabled ? 1 : 0.4)
+        }
     }
 }
 

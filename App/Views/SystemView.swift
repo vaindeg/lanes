@@ -21,6 +21,7 @@ struct SystemView: View {
                         modeCard.tourAnchor("settings.mode", radius: Theme.cardRadius)
                     }
                     vpnCard.tourAnchor("settings.vpn", radius: Theme.cardRadius)
+                    UpdateSettingsCard()
                     tourCard.tourAnchor("settings.tour", radius: Theme.cardRadius)
                     Card(title: "Если сеть пропала") {
                         note("Kill switch закрывает интернет всем приложениям, пока движок не работает. Если приложение не открывается, эта команда снимет блокировку:")
@@ -165,12 +166,25 @@ struct SystemView: View {
                     .buttonStyle(OutlineButtonStyle()).disabled(!model.helperInstalled)
                     .help(L("Заново отправить настройки службе и перезапустить VPN (2–4 с без интернета)"))
             }
-            if !model.helperInstalled {
-                note("Установите службу: скопируйте команду, вставьте в Терминал и введите пароль от Mac. Пароль спрашивает macOS, Lanes его не видит.")
-                CommandRow(command: model.installCommand)
-            } else if model.helperOutdated {
-                CapsLabel(text: "Команда установки / обновления", color: Theme.warning, size: 9)
-                    .help(L(model.helperOutdatedText))
+            if !model.helperInstalled || model.helperOutdated {
+                HStack(alignment: .center, spacing: 12) {
+                    note(model.helperInstalled
+                         ? "Служба устарела. Нажмите «Обновить службу» и введите пароль от Mac: его спрашивает macOS, Lanes его не видит."
+                         : "Установите службу: нажмите кнопку и введите пароль от Mac. Его спрашивает macOS, Lanes его не видит.")
+                    Spacer(minLength: 8)
+                    Button {
+                        model.installHelperWithPrompt()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if model.installingHelper { ProgressView().controlSize(.mini).tint(Theme.onAccent) }
+                            Text(L(model.helperInstalled ? "Обновить службу" : "Установить службу"))
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(model.installingHelper)
+                    .help(L(model.helperInstalled ? model.helperOutdatedText : "Установить системную службу Lanes"))
+                }
+                CapsLabel(text: "Или командой в Терминале", color: Theme.text2, size: 9)
                 CommandRow(command: model.installCommand)
             }
         }

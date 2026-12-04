@@ -132,6 +132,13 @@ struct RootView: View {
         .ignoresSafeArea()
         .id(lang)
         .overlay {
+            // New version: a card above the tab bar's corner; after an update, a short "updated" note.
+            if mode != nil {
+                UpdateNotice()
+                UpdatedNotice()
+            }
+        }
+        .overlay {
             // Each mode has its own tour; none over the mode chooser.
             switch mode {
             case .advanced: OnboardingOverlay()
@@ -206,7 +213,8 @@ struct TabBar: View {
         let issue = TabBarAlert.issue(model: model, troubleSince: troubleSince)
         GeometryReader { geo in
             // Room kept on each side of the tabs for the corners: the wordmark, and the alert while it shows.
-            let side = issue == nil ? TourTabBarLayout.sidePadding : TourTabBarLayout.alertSidePadding
+            let update = issue == nil && UpdateCorner.shows(model.updater)
+            let side = issue == nil && !update ? TourTabBarLayout.sidePadding : TourTabBarLayout.alertSidePadding
             // Tabs share a centred strip, so on a wide window they stay a thumb's reach apart, like a phone tab bar.
             let strip = max(0, min(TourTabBarLayout.stripMaxWidth, geo.size.width - side * 2))
             ZStack(alignment: .leading) {
@@ -225,10 +233,18 @@ struct TabBar: View {
                         .frame(width: max(0, (geo.size.width - strip) / 2 - 22), alignment: .trailing)
                         .padding(.trailing, TabBarAlert.cornerInset)
                         .frame(maxWidth: .infinity, alignment: .trailing)
+                } else if update {
+                    // A new version takes the alert's corner while nothing is wrong.
+                    TabBarUpdate()
+                        .frame(width: max(0, (geo.size.width - strip) / 2 - 12), alignment: .trailing)
+                        .padding(.trailing, TabBarAlert.cornerInset)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
                 }
             }
             .frame(height: geo.size.height)
             .animation(.spring(response: 0.42, dampingFraction: 0.86), value: model.section)
+            .animation(.spring(response: 0.5, dampingFraction: 0.9), value: update)
         }
         .frame(height: 58)
         .frame(maxWidth: .infinity)
@@ -800,7 +816,7 @@ private struct TargetPickerList: View {
 
 /// The alert's red dot and its ripple, run by Core Animation. As a SwiftUI `repeatForever` it redrew the whole
 /// window every frame for as long as the alert was up.
-private struct PulsingDot: NSViewRepresentable {
+struct PulsingDot: NSViewRepresentable {
     var color: NSColor
     var pulsing: Bool
 

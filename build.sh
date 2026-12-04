@@ -36,7 +36,7 @@ codesign --force --deep --sign - "$APP" 2>/dev/null
 echo "app: ok ($APP)"
 
 # Keep the copy in Applications current once it is installed there.
-if [ -d /Applications/Lanes.app ]; then
+if [ -z "${LANES_NO_INSTALL:-}" ] && [ -d /Applications/Lanes.app ]; then
   rm -rf /Applications/Lanes.app && ditto "$APP" /Applications/Lanes.app
   # A fresh date and a re-registration, so Finder and the Dock pick up a changed icon instead of their cached one.
   touch /Applications/Lanes.app
