@@ -11,16 +11,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest"><img src="https://img.shields.io/github/v/release/vaindeg/lanes-zero-leak-router?style=flat-square&color=2EE6B6&label=release" alt="Latest release"></a>
+  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest"><img src="https://img.shields.io/github/v/release/vaindeg/lanes-zero-leak-router?style=flat-square&color=3EEFC0&label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-111?style=flat-square&logo=apple" alt="macOS 14+">
   <img src="https://img.shields.io/badge/Apple%20Silicon%20%2B%20Intel-universal-111?style=flat-square" alt="Apple Silicon + Intel">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-2EE6B6?style=flat-square" alt="MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3EEFC0?style=flat-square" alt="MIT"></a>
   <a href="https://github.com/vaindeg/lanes-zero-leak-router/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/vaindeg/lanes-zero-leak-router/tests.yml?branch=main&style=flat-square&label=tests" alt="Tests"></a>
-  <img src="https://img.shields.io/badge/open%20source-100%25-2EE6B6?style=flat-square" alt="Open source">
+  <img src="https://img.shields.io/badge/open%20source-100%25-3EEFC0?style=flat-square" alt="Open source">
 </p>
 
 <p align="center">
-  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest/download/Lanes.dmg"><img src="https://img.shields.io/badge/Download%20for%20macOS-2EE6B6?style=for-the-badge&logo=apple&logoColor=black" height="40" alt="Download for macOS"></a>
+  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest/download/Lanes.dmg"><img src="https://img.shields.io/badge/Download%20for%20macOS-3EEFC0?style=for-the-badge&logo=apple&logoColor=black" height="40" alt="Download for macOS"></a>
   &nbsp;
   <a href="https://github.com/vaindeg/lanes-zero-leak-router/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Source%20code-1B2A2D?style=for-the-badge&logo=github&logoColor=white" height="40" alt="Source code"></a>
 </p>
