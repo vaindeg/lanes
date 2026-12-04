@@ -29,6 +29,10 @@ ZIP="$OUT/Lanes-$VER.zip"
 (cd "$OUT" && ditto -c -k --norsrc --noextattr --noacl --keepParent "Lanes $VER" "Lanes-$VER.zip")
 build/release-key sign "$ZIP" > "$ZIP.sig"
 echo "zip: $(du -h "$ZIP" | cut -f1), signed"
+# Same Lanes.app as a dmg with a fixed name: the README's «Download» button points at
+# releases/latest/download/Lanes.dmg, so it always gives the newest version.
+DMG="$OUT/Lanes.dmg"
+Tools/make-dmg.sh "$STAGE/Lanes.app" "$DMG"
 
 git commit -qam "Lanes $VER${RELEASE_TRAILER:+
 
@@ -36,8 +40,8 @@ $RELEASE_TRAILER}"
 git tag "v$VER"
 git push -q origin main "v$VER"
 if [[ -n "$NOTES" ]]; then
-  gh release create "v$VER" "$ZIP" "$ZIP.sig" --title "Lanes $VER" --notes-file "$NOTES"
+  gh release create "v$VER" "$ZIP" "$ZIP.sig" "$DMG" --title "Lanes $VER" --notes-file "$NOTES"
 else
-  gh release create "v$VER" "$ZIP" "$ZIP.sig" --title "Lanes $VER" --notes ""
+  gh release create "v$VER" "$ZIP" "$ZIP.sig" "$DMG" --title "Lanes $VER" --notes ""
 fi
 echo "Готово: Lanes $VER опубликована."

@@ -20,7 +20,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20macOS-2EE6B6?style=for-the-badge&logo=apple&logoColor=black" height="40" alt="Скачать для macOS"></a>
+  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest/download/Lanes.dmg"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20%D0%B4%D0%BB%D1%8F%20macOS-2EE6B6?style=for-the-badge&logo=apple&logoColor=black" height="40" alt="Скачать для macOS"></a>
+  &nbsp;
+  <a href="https://github.com/vaindeg/lanes-zero-leak-router/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/%D0%98%D1%81%D1%85%D0%BE%D0%B4%D0%BD%D1%8B%D0%B9%20%D0%BA%D0%BE%D0%B4-1B2A2D?style=for-the-badge&logo=github&logoColor=white" height="40" alt="Исходный код"></a>
 </p>
 
 <p align="center">
@@ -48,43 +50,67 @@
 
 <table>
   <tr>
-    <td width="50%" valign="top">
-      <h4>🧭 Маршрут для каждого приложения</h4>
+    <td width="50%">
+      <br>
+      <b>🧭 Маршрут для каждого приложения</b>
+      <br><br>
       Telegram через Германию, Почта через Нидерланды, банк напрямую. Каждое приложение видит в интернете тот IP, который вы ему выбрали.
+      <br>&nbsp;
     </td>
-    <td width="50%" valign="top">
-      <h4>🌐 Маршрут для каждого сайта</h4>
+    <td width="50%">
+      <br>
+      <b>🌐 Маршрут для каждого сайта</b>
+      <br><br>
       YouTube через один сервер, ChatGPT и Claude через США. Российские сайты идут напрямую по готовому белому списку из 400+ доменов.
+      <br>&nbsp;
     </td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <h4>🛡 Kill switch на уровне системы</h4>
+    <td width="50%">
+      <br>
+      <b>🛡 Kill switch на уровне системы</b>
+      <br><br>
       Файрвол macOS закрывает всё, что пытается выйти мимо туннеля, даже в момент перезапуска или падения VPN.
+      <br>&nbsp;
     </td>
-    <td width="50%" valign="top">
-      <h4>🔒 Без утечек DNS</h4>
+    <td width="50%">
+      <br>
+      <b>🔒 Без утечек DNS</b>
+      <br><br>
       Запросы к сайтам идут через ваш сервер. Встроенный «безопасный DNS» браузеров не может обойти правила.
+      <br>&nbsp;
     </td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <h4>⚡ VPN-подписки, личные серверы и прокси</h4>
+    <td width="50%">
+      <br>
+      <b>⚡ VPN-подписки, личные серверы и прокси</b>
+      <br><br>
       Вставьте подписку из бота или кабинета, ссылку на свой сервер или прокси: Lanes понимает все популярные протоколы.
+      <br>&nbsp;
     </td>
-    <td width="50%" valign="top">
-      <h4>🔁 Авто-группы</h4>
+    <td width="50%">
+      <br>
+      <b>🔁 Авто-группы</b>
+      <br><br>
       Несколько серверов в одной группе: если текущий отказал, Lanes сам переходит на самый быстрый из рабочих.
+      <br>&nbsp;
     </td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <h4>🎚 Два режима</h4>
+    <td width="50%">
+      <br>
+      <b>🎚 Два режима</b>
+      <br><br>
       «Обычный» — одна кнопка и белый список. «Продвинутый» — полный контроль над каждым приложением и сайтом.
+      <br>&nbsp;
     </td>
-    <td width="50%" valign="top">
-      <h4>🧾 Открытый исходный код</h4>
+    <td width="50%">
+      <br>
+      <b>🧾 Открытый исходный код</b>
+      <br><br>
       Весь код на виду, без телеметрии и аналитики. Обновления подписаны: приложение ставит только сборки разработчика.
+      <br>&nbsp;
     </td>
   </tr>
 </table>
@@ -113,7 +139,7 @@
 
 ## Установка
 
-**1. Скачайте** `Lanes-<версия>.zip` со страницы [последнего релиза](https://github.com/vaindeg/lanes-zero-leak-router/releases/latest), распакуйте и перетащите **Lanes** в «Программы».
+**1. Скачайте [Lanes.dmg](https://github.com/vaindeg/lanes-zero-leak-router/releases/latest/download/Lanes.dmg)** (это кнопка «Скачать для macOS» выше), откройте его и перетащите **Lanes** в папку «Программы».
 
 <details>
 <summary>Проверить, что файл не подменён</summary>
@@ -121,10 +147,10 @@
 GitHub показывает SHA-256 каждого файла на странице релиза. Сравните его с хэшем скачанного архива:
 
 ```bash
-shasum -a 256 ~/Downloads/Lanes-*.zip
+shasum -a 256 ~/Downloads/Lanes.dmg
 ```
 
-Кроме того, каждый релиз подписан ключом Ed25519 (`Lanes-<версия>.zip.sig`), и встроенное обновление ставит архив, только если подпись сходится.
+Встроенное обновление качает `Lanes-<версия>.zip` и ставит его, только если сходится подпись Ed25519 (`.sig`). Все файлы — на странице [последнего релиза](https://github.com/vaindeg/lanes-zero-leak-router/releases/latest).
 </details>
 
 **2. Первый запуск.** Lanes — бесплатный open-source проект без платной подписи Apple, поэтому macOS спросит разрешение один раз: «Системные настройки → Конфиденциальность и безопасность → **Всё равно открыть**». Если кнопки нет, выполните в Терминале:

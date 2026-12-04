@@ -20,7 +20,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest"><img src="https://img.shields.io/badge/Download%20for%20macOS-2EE6B6?style=for-the-badge&logo=apple&logoColor=black" height="40" alt="Download for macOS"></a>
+  <a href="https://github.com/vaindeg/lanes-zero-leak-router/releases/latest/download/Lanes.dmg"><img src="https://img.shields.io/badge/Download%20for%20macOS-2EE6B6?style=for-the-badge&logo=apple&logoColor=black" height="40" alt="Download for macOS"></a>
+  &nbsp;
+  <a href="https://github.com/vaindeg/lanes-zero-leak-router/archive/refs/heads/main.zip"><img src="https://img.shields.io/badge/Source%20code-1B2A2D?style=for-the-badge&logo=github&logoColor=white" height="40" alt="Source code"></a>
 </p>
 
 <p align="center">
@@ -48,43 +50,67 @@
 
 <table>
   <tr>
-    <td width="50%" valign="top">
-      <h4>🧭 A route for every app</h4>
+    <td width="50%">
+      <br>
+      <b>🧭 A route for every app</b>
+      <br><br>
       Telegram through Germany, Mail through the Netherlands, your bank direct. Each app shows the internet exactly the IP you picked for it.
+      <br>&nbsp;
     </td>
-    <td width="50%" valign="top">
-      <h4>🌐 A route for every site</h4>
+    <td width="50%">
+      <br>
+      <b>🌐 A route for every site</b>
+      <br><br>
       YouTube through one server, ChatGPT and Claude through the US. Russian sites go direct via a built-in whitelist of 400+ domains.
+      <br>&nbsp;
     </td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <h4>🛡 System-level kill switch</h4>
+    <td width="50%">
+      <br>
+      <b>🛡 System-level kill switch</b>
+      <br><br>
       The macOS firewall drops anything that tries to leave outside the tunnel, even while the VPN restarts or crashes.
+      <br>&nbsp;
     </td>
-    <td width="50%" valign="top">
-      <h4>🔒 No DNS leaks</h4>
+    <td width="50%">
+      <br>
+      <b>🔒 No DNS leaks</b>
+      <br><br>
       Lookups for routed sites go through your server. Browsers' built-in "secure DNS" can't bypass your rules.
+      <br>&nbsp;
     </td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <h4>⚡ VPN subscriptions, personal servers and proxies</h4>
+    <td width="50%">
+      <br>
+      <b>⚡ VPN subscriptions, personal servers and proxies</b>
+      <br><br>
       Paste a subscription from a bot or dashboard, a link to your own server or a proxy: Lanes speaks all the popular protocols.
+      <br>&nbsp;
     </td>
-    <td width="50%" valign="top">
-      <h4>🔁 Auto groups</h4>
+    <td width="50%">
+      <br>
+      <b>🔁 Auto groups</b>
+      <br><br>
       Put several servers in one group: if the current one fails, Lanes switches to the fastest working one.
+      <br>&nbsp;
     </td>
   </tr>
   <tr>
-    <td width="50%" valign="top">
-      <h4>🎚 Two modes</h4>
+    <td width="50%">
+      <br>
+      <b>🎚 Two modes</b>
+      <br><br>
       Simple: one button and a whitelist. Advanced: full control over every app and site.
+      <br>&nbsp;
     </td>
-    <td width="50%" valign="top">
-      <h4>🧾 Fully open source</h4>
+    <td width="50%">
+      <br>
+      <b>🧾 Fully open source</b>
+      <br><br>
       All the code is out in the open, with no telemetry or analytics. Updates are signed: the app installs only the developer's builds.
+      <br>&nbsp;
     </td>
   </tr>
 </table>
@@ -113,7 +139,7 @@
 
 ## Install
 
-**1. Download** `Lanes-<version>.zip` from the [latest release](https://github.com/vaindeg/lanes-zero-leak-router/releases/latest), unzip it and drag **Lanes** into Applications.
+**1. Download [Lanes.dmg](https://github.com/vaindeg/lanes-zero-leak-router/releases/latest/download/Lanes.dmg)** (the "Download for macOS" button above), open it and drag **Lanes** into Applications.
 
 <details>
 <summary>Check that the file wasn't tampered with</summary>
@@ -121,10 +147,10 @@
 GitHub shows the SHA-256 of every file on the release page. Compare it with the hash of your download:
 
 ```bash
-shasum -a 256 ~/Downloads/Lanes-*.zip
+shasum -a 256 ~/Downloads/Lanes.dmg
 ```
 
-Every release is also signed with Ed25519 (`Lanes-<version>.zip.sig`), and the built-in updater installs an archive only if the signature matches.
+The built-in updater downloads `Lanes-<version>.zip` and installs it only if its Ed25519 signature (`.sig`) matches. All files are on the [latest release](https://github.com/vaindeg/lanes-zero-leak-router/releases/latest) page.
 </details>
 
 **2. First launch.** Lanes is a free open-source project without a paid Apple signature, so macOS asks once: System Settings → Privacy & Security → **Open Anyway**. If there's no button, run:

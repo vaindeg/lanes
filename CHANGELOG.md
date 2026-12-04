@@ -7,6 +7,7 @@ Lanes обновляется сам; здесь — что менялось в �
 
 - First launch: pick the interface language (Russian, English, Chinese) on the same screen as the mode.
 - Menu bar: the simple mode's auto group shows the group mark instead of a flag.
+- Every release also carries Lanes.dmg: the README download button gets it in one click.
 - Updates come from the renamed repository, vaindeg/lanes-zero-leak-router; the old addresses redirect.
 
 ## [0.7] — 2026-12-04
