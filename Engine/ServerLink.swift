@@ -79,7 +79,9 @@ struct ServerLink: Codable, Hashable {
         "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305",
         "aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
     ]
-    static let vmessSecurities: Set<String> = ["auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305", "aes-128-ctr"]
+    /// What sing-box 1.14 runs. It refuses "aes-128-ctr" ("unsupported security type"); links with it are read as
+    /// "auto": the VMess client picks the cipher and the server follows, so the server works the same.
+    static let vmessSecurities: Set<String> = ["auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305"]
     static let schemes: [String: Kind] = [
         "hysteria2": .hysteria2, "hy2": .hysteria2, "trojan": .trojan, "ss": .shadowsocks, "vmess": .vmess,
         "tuic": .tuic, "anytls": .anytls, "hysteria": .hysteria, "wireguard": .wireguard, "wg": .wireguard,
@@ -274,6 +276,7 @@ struct ServerLink: Codable, Hashable {
         case let other:
             throw VLESSLink.ParseError.unsupportedTransport(other)
         }
+        s.transport = s.transport.normalized
         var fp = q["fp"]?.lowercased()
         if fp == "randomizednoalpn" { fp = "randomized" }
         if let f = fp, !VLESSLink.fingerprints.contains(f) { fp = nil }
@@ -291,10 +294,10 @@ struct ServerLink: Codable, Hashable {
         s.alpn = s.security == .none ? [] : list(q["alpn"])
         s.allowInsecure = s.security == .tls && (truthy(q["allowinsecure"]) || truthy(q["insecure"]))
         if s.security == .reality {
-            guard let pbk = q["pbk"], VLESSLink.decodedKeyLength(pbk) == 32 else { throw VLESSLink.ParseError.missingRealityKey }
+            guard let pbk = q["pbk"].flatMap(VLESSLink.realityKey) else { throw VLESSLink.ParseError.missingRealityKey }
             s.publicKey = pbk
             if let sid = q["sid"] {
-                guard sid.count <= 16, sid.count % 2 == 0, sid.allSatisfy(\.isHexDigit) else { throw VLESSLink.ParseError.badShortID }
+                guard VLESSLink.isShortID(sid) else { throw VLESSLink.ParseError.badShortID }
                 s.shortID = sid.lowercased()
             }
             guard s.sni != nil else { throw VLESSLink.ParseError.realityNeedsSNI }
@@ -345,18 +348,105 @@ struct ServerLink: Codable, Hashable {
         guard !s.password.isEmpty else { throw ParseError.bad("В ссылке Shadowsocks нет пароля") }
         if let raw = a.query["plugin"] {
             // "obfs-local;obfs=http;obfs-host=…" or "v2ray-plugin;tls;host=…;path=…". sing-box runs both itself.
-            let parts = raw.split(separator: ";", maxSplits: 1).map { String($0).trimmingCharacters(in: .whitespaces) }
+            // omittingEmptySubsequences: false, so ";" alone still has a first part.
+            let parts = raw.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).map { String($0).trimmingCharacters(in: .whitespaces) }
             var name = parts[0].lowercased()
             if name == "simple-obfs" || name == "obfs" { name = "obfs-local" }
-            guard ssPlugins.contains(name) else { throw ParseError.notSupported("Shadowsocks с плагином «\(parts[0].prefix(40))» не поддерживается") }
-            let opts = parts.count > 1 ? parts[1] : ""
-            if name == "v2ray-plugin", opts.lowercased().contains("mode=quic") {
-                throw ParseError.notSupported("v2ray-plugin в режиме QUIC не поддерживается (только WebSocket)")
+            if !name.isEmpty, name != "none" {
+                guard ssPlugins.contains(name) else { throw ParseError.notSupported("Shadowsocks с плагином «\(parts[0].prefix(40))» не поддерживается") }
+                s.plugin = name
+                s.pluginOpts = try pluginOptions(name, parts.count > 1 ? parts[1] : "")
             }
-            s.plugin = name
-            s.pluginOpts = opts.isEmpty ? nil : opts
         }
+        if s.method.hasPrefix("2022-"), !s.method.contains("aes"), s.password.contains(":") {
+            throw ParseError.notSupported("Shadowsocks 2022 с несколькими ключами работает только с AES")
+        }
+        s.password = s.canonical2022Password
         return s
+    }
+
+    /// 2022 keys rewritten as standard padded base64 (Go refuses "abc===" or URL-safe ones); a part that is not a key
+    /// of the right size is kept for `validate()` to report.
+    var canonical2022Password: String {
+        guard kind == .shadowsocks, method.hasPrefix("2022-") else { return password }
+        let size = method == "2022-blake3-aes-128-gcm" ? 16 : 32
+        return password.split(separator: ":", omittingEmptySubsequences: false)
+            .map { Self.canonicalKey(String($0), bytes: size) ?? String($0) }.joined(separator: ":")
+    }
+
+    /// SIP003 options: "key=value" or a bare "flag", split at ";", "\" escapes the next character. Empty pieces
+    /// (";;", "=x") are skipped: the options are written out again clean. Nil for a trailing "\".
+    static func sip003Args(_ text: String) -> [(key: String, value: String?)]? {
+        var out: [(key: String, value: String?)] = []
+        var key = "", value: String?, escaped = false
+        func flush() {
+            if !key.isEmpty { out.append((key, value)) }
+            key = ""; value = nil
+        }
+        for ch in text {
+            if escaped {
+                if value != nil { value!.append(ch) } else { key.append(ch) }
+                escaped = false
+                continue
+            }
+            switch ch {
+            case "\\": escaped = true
+            case ";": flush()
+            case "=" where value == nil: value = ""
+            default: if value != nil { value!.append(ch) } else { key.append(ch) }
+            }
+        }
+        guard !escaped else { return nil }
+        flush()
+        return out
+    }
+
+    static func sip003Escape(_ s: String) -> String {
+        var o = ""
+        for ch in s {
+            if ch == "\\" || ch == ";" || ch == "=" { o.append("\\") }
+            o.append(ch)
+        }
+        return o
+    }
+
+    /// Plugin options rebuilt from the keys sing-box reads, so whatever passes here also starts there ("unknown obfs
+    /// mode", "parse mux value" and the like are caught now). Unknown keys are dropped. Nil when nothing is set.
+    static func pluginOptions(_ plugin: String, _ text: String) throws -> String? {
+        guard text.count <= 512, let args = sip003Args(text), args.count <= 16 else {
+            throw ParseError.bad("Неверные настройки плагина Shadowsocks")
+        }
+        func value(_ k: String) -> String? { args.first { $0.key.lowercased() == k }.map { $0.value ?? "" } }
+        var out: [String] = []
+        switch plugin {
+        case "obfs-local":
+            let mode = (value("obfs") ?? "http").lowercased()
+            guard mode == "http" || mode == "tls" else {
+                throw ParseError.notSupported("Режим obfs «\(mode.prefix(20))» не поддерживается (есть http и tls)")
+            }
+            out.append("obfs=" + mode)
+            if let h = value("obfs-host"), !h.isEmpty { out.append("obfs-host=" + sip003Escape(h)) }
+        case "v2ray-plugin":
+            let mode = (value("mode") ?? "websocket").lowercased()
+            if mode == "quic" { throw ParseError.notSupported("v2ray-plugin в режиме QUIC не поддерживается (только WebSocket)") }
+            guard mode == "websocket" else {
+                throw ParseError.notSupported("v2ray-plugin в режиме «\(mode.prefix(20))» не поддерживается (только WebSocket)")
+            }
+            // A certificate file path on the server's side, or a PEM sing-box may fail to read: neither fits a link.
+            if value("cert") != nil || value("certraw") != nil {
+                throw ParseError.notSupported("v2ray-plugin со своим сертификатом не поддерживается")
+            }
+            if value("tls") != nil { out.append("tls") }
+            if let h = value("host"), !h.isEmpty { out.append("host=" + sip003Escape(h)) }
+            if let p = value("path"), !p.isEmpty { out.append("path=" + sip003Escape(VLESSLink.Transport.cleanPath(p))) }
+            if let m = value("mux") {
+                guard let n = Int(m), (0...1024).contains(n) else { throw ParseError.bad("Неверные настройки плагина Shadowsocks") }
+                out.append("mux=\(n)")
+            }
+        default:
+            throw ParseError.notSupported("Shadowsocks с плагином «\(plugin.prefix(40))» не поддерживается")
+        }
+        return out.isEmpty ? nil : out.joined(separator: ";")
     }
 
     /// "userinfo@host:port…" where userinfo may itself hold "/", "?" and "@": the last "@" followed by a real
@@ -456,12 +546,16 @@ struct ServerLink: Codable, Hashable {
         let a = try found?.1 ?? splitAuthority(body)
         let q = a.query
         var s = ServerLink(kind: .wireguard, host: a.host, port: try port(a.ports), name: "")
-        s.password = (userinfo ?? q["privatekey"] ?? q["private_key"] ?? q["secretkey"] ?? "").trimmingCharacters(in: .whitespaces)
-        guard decoded32(s.password) else { throw ParseError.bad("В ссылке WireGuard нет закрытого ключа (base64 из 32 байт)") }
-        s.publicKey = (q["publickey"] ?? q["public_key"] ?? q["peer_public_key"] ?? q["pbk"])?.trimmingCharacters(in: .whitespaces)
-        guard let pk = s.publicKey, decoded32(pk) else { throw ParseError.bad("В ссылке WireGuard нет открытого ключа сервера (publickey)") }
-        if let psk = q["presharedkey"] ?? q["pre_shared_key"] ?? q["psk"] {
-            guard decoded32(psk) else { throw ParseError.bad("Неверный presharedkey WireGuard") }
+        guard let priv = canonicalKey(userinfo ?? q["privatekey"] ?? q["private_key"] ?? q["secretkey"] ?? "", bytes: 32) else {
+            throw ParseError.bad("В ссылке WireGuard нет закрытого ключа (base64 из 32 байт)")
+        }
+        s.password = priv
+        guard let pk = (q["publickey"] ?? q["public_key"] ?? q["peer_public_key"] ?? q["pbk"]).flatMap({ canonicalKey($0, bytes: 32) }) else {
+            throw ParseError.bad("В ссылке WireGuard нет открытого ключа сервера (publickey)")
+        }
+        s.publicKey = pk
+        if let raw = q["presharedkey"] ?? q["pre_shared_key"] ?? q["psk"] {
+            guard let psk = canonicalKey(raw, bytes: 32) else { throw ParseError.bad("Неверный presharedkey WireGuard") }
             s.preSharedKey = psk
         }
         let addresses = list((q["address"] ?? q["ip"] ?? q["local_address"] ?? q["localaddress"])?.replacingOccurrences(of: ";", with: ","))
@@ -480,21 +574,46 @@ struct ServerLink: Codable, Hashable {
         return s
     }
 
-    static func decoded32(_ key: String) -> Bool { Data(base64Encoded: key)?.count == 32 }
+    /// A canonical 32-byte key, the only form sing-box (Go's strict StdEncoding) decodes.
+    static func decoded32(_ key: String) -> Bool { canonicalKey(key, bytes: 32) == key }
 
-    /// "10.0.0.2" → "10.0.0.2/32", "fd00::2" → "fd00::2/128"; a given prefix is kept and checked.
+    /// A key of `bytes` bytes as standard padded base64, the form Go decodes. Accepts the URL-safe alphabet, missing
+    /// or extra padding and surrounding spaces, which Foundation or other clients let through. Nil for anything else.
+    static func canonicalKey(_ raw: String, bytes: Int) -> String? {
+        var b = raw.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b.hasSuffix("=") { b.removeLast() }
+        guard b.count <= 64, b.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "/") }) else { return nil }
+        while b.count % 4 != 0 { b += "=" }
+        guard let d = Data(base64Encoded: b), d.count == bytes else { return nil }
+        return d.base64EncodedString()
+    }
+
+    /// "10.0.0.2" → "10.0.0.2/32", "fd00::2" → "fd00::2/128"; a given prefix is kept and checked. The address is
+    /// rewritten in canonical form ("FD00:0::2" → "fd00::2"): Go refuses "01.2.3.4" and the like.
     static func cidr(_ a: String) throws -> String {
-        let parts = a.split(separator: "/", maxSplits: 1).map(String.init)
-        let ip = parts[0], v6 = ip.contains(":")
-        let maxPrefix = v6 ? 128 : 32
-        let ipOK = v6 ? ip.allSatisfy { $0.isHexDigit || $0 == ":" || $0 == "." }
-                      : ip.split(separator: ".").count == 4 && ip.split(separator: ".").allSatisfy { Int($0).map { (0...255).contains($0) } ?? false }
-        guard ipOK, ip.count <= 45 else { throw ParseError.bad("Неверный адрес WireGuard «\(a.prefix(50))»") }
+        let bad = ParseError.bad("Неверный адрес WireGuard «\(a.prefix(50))»")
+        let parts = a.trimmingCharacters(in: .whitespaces)
+            .split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard let ip = parts.first.flatMap(canonicalIP) else { throw bad }
+        let maxPrefix = ip.contains(":") ? 128 : 32
         if parts.count == 2 {
-            guard let p = Int(parts[1]), (0...maxPrefix).contains(p) else { throw ParseError.bad("Неверный адрес WireGuard «\(a.prefix(50))»") }
+            guard (1...3).contains(parts[1].count), parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let p = Int(parts[1]), (0...maxPrefix).contains(p) else { throw bad }
             return "\(ip)/\(p)"
         }
         return "\(ip)/\(maxPrefix)"
+    }
+
+    /// An IPv4 or IPv6 address as inet_ntop (and Go) writes it; nil when it is not one.
+    static func canonicalIP(_ s: String) -> String? {
+        guard !s.isEmpty, s.count <= 45, s.allSatisfy({ $0.isASCII && ($0.isHexDigit || $0 == ":" || $0 == ".") }) else { return nil }
+        let family = s.contains(":") ? AF_INET6 : AF_INET
+        var buf = [UInt8](repeating: 0, count: 16)
+        guard inet_pton(family, s, &buf) == 1 else { return nil }
+        var out = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN) + 1)
+        guard inet_ntop(family, buf, &out, socklen_t(out.count)) != nil else { return nil }
+        return String(cString: out).lowercased()
     }
 
     /// v2rayN form: "vmess://" + base64 of a JSON object.
@@ -515,6 +634,7 @@ struct ServerLink: Codable, Hashable {
         s.uuid = UUID(uuidString: id) != nil ? id.lowercased() : id
         s.alterID = Int(str("aid") ?? "0") ?? 0
         s.method = (str("scy") ?? "auto").lowercased()
+        if s.method == "aes-128-ctr" { s.method = "auto" }
         guard vmessSecurities.contains(s.method) else { throw ParseError.notSupported("Шифрование VMess «\(s.method.prefix(30))» не поддерживается") }
         var q: [String: String] = [:]
         q["type"] = str("net") ?? "tcp"
@@ -572,9 +692,10 @@ struct ServerLink: Codable, Hashable {
         case .http(let p, let hs): try text(p, "путь"); guard hs.count <= 16 else { throw ParseError.bad("Слишком много host") }; for h in hs { try text(h, "host", max: 253) }
         case .httpUpgrade(let p, let h): try text(p, "путь"); try text(h, "host", max: 253)
         }
+        guard transport.isNormalized else { throw ParseError.bad("Недопустимое значение: путь") }
         if security == .reality {
-            guard let pbk = publicKey, VLESSLink.decodedKeyLength(pbk) == 32, sni != nil else { throw ParseError.bad("Неполные настройки Reality") }
-            if let s = shortID, !(s.count % 2 == 0 && s.allSatisfy(\.isHexDigit)) { throw ParseError.bad("Неверный short id") }
+            guard let pbk = publicKey, VLESSLink.isRealityKey(pbk), sni != nil else { throw ParseError.bad("Неполные настройки Reality") }
+            if let s = shortID, !VLESSLink.isShortID(s) { throw ParseError.bad("Неверный short id") }
         }
         switch kind {
         case .hysteria2:
@@ -590,11 +711,17 @@ struct ServerLink: Codable, Hashable {
                 // 2022 keys are base64 of 16 (aes-128) or 32 bytes; "iPSK:uPSK" chains several. sing-box refuses others at start.
                 let size = method == "2022-blake3-aes-128-gcm" ? 16 : 32
                 let parts = password.split(separator: ":", omittingEmptySubsequences: false)
-                guard parts.count <= 8, parts.allSatisfy({ Data(base64Encoded: String($0))?.count == size }) else {
+                guard parts.count <= 8, parts.allSatisfy({ Self.canonicalKey(String($0), bytes: size) == String($0) }) else {
                     throw ParseError.bad("Ключ Shadowsocks 2022 должен быть base64 из \(size) байт")
                 }
+                // sing-box: "Shadowsocks 2022 EIH support only available in AES ciphers".
+                guard parts.count == 1 || method.contains("aes") else { throw ParseError.bad("Shadowsocks 2022 с несколькими ключами работает только с AES") }
             }
             guard security == .none, case .tcp = transport else { throw ParseError.bad("Shadowsocks без TLS и транспортов") }
+            // Only options in the form the parser writes: sing-box refuses an unknown obfs mode, a bad mux and so on.
+            if let plugin, (try? Self.pluginOptions(plugin, pluginOpts ?? "")) != pluginOpts {
+                throw ParseError.bad("Неверные настройки плагина Shadowsocks")
+            }
         case .vmess:
             try text(uuid, "идентификатор", max: 128, allowEmpty: false)
             guard Self.vmessSecurities.contains(method) else { throw ParseError.bad("Шифрование VMess не поддерживается") }
@@ -640,11 +767,25 @@ struct ServerLink: Codable, Hashable {
         return (1...65535).contains(a) && (1...65535).contains(b) && a <= b
     }
 
-    /// Same server = same protocol, address, credentials and transport (the panel may rename it).
+    /// Exact key: same protocol, address, credentials and transport (the panel may rename it). Stored hashes are
+    /// hashes of it, so it must not change; see `identityKey` for the part that survives rotation.
     var key: String {
         [kind.rawValue, host, String(port), password, uuid, method, sni ?? "", publicKey ?? "", shortID ?? "",
          Subscription.transportKey(transport), serverPorts.joined(separator: ","), obfsPassword ?? "",
          plugin ?? "", pluginOpts ?? "", localAddresses.joined(separator: ",")].joined(separator: "|")
+    }
+
+    /// Protocol, credentials, port and transport kind/path: not the address, SNI, short id, Reality key or port
+    /// ranges, which panels may change between fetches. Never used alone (see `Subscription.matchIndex`).
+    var identityKey: String {
+        let credentials: [String]
+        switch kind {
+        case .shadowsocks: credentials = [method, password, plugin ?? ""]
+        case .vmess: credentials = [uuid]
+        case .tuic: credentials = [uuid, password]
+        default: credentials = [password]   // WireGuard: the private key
+        }
+        return ([kind.rawValue] + credentials + [String(port), Subscription.transportKey(transport)]).joined(separator: "|")
     }
 }
 
@@ -680,6 +821,24 @@ extension ServerLink {
         preSharedKey = try c.decodeIfPresent(String.self, forKey: .preSharedKey)
         reserved = try c.decodeIfPresent([Int].self, forKey: .reserved) ?? []
         mtu = try c.decodeIfPresent(Int.self, forKey: .mtu)
+        normalizeStored()
+    }
+
+    /// Values older builds saved in forms sing-box refuses are rewritten the way the parser now writes them, so a
+    /// saved plan applies again. What cannot be fixed is left for `validate()` to report.
+    mutating func normalizeStored() {
+        if security == .reality, let k = publicKey, let fixed = VLESSLink.realityKey(k) { publicKey = fixed }
+        shortID = shortID?.lowercased()
+        if kind == .vmess && method == "aes-128-ctr" { method = "auto" }
+        if kind == .wireguard {
+            if let fixed = try? localAddresses.map(Self.cidr) { localAddresses = fixed }
+            if let k = Self.canonicalKey(password, bytes: 32) { password = k }
+            if let k = publicKey.flatMap({ Self.canonicalKey($0, bytes: 32) }) { publicKey = k }
+            if let k = preSharedKey.flatMap({ Self.canonicalKey($0, bytes: 32) }) { preSharedKey = k }
+        }
+        password = canonical2022Password
+        if kind == .shadowsocks, let p = plugin, let opts = try? Self.pluginOptions(p, pluginOpts ?? "") { pluginOpts = opts }
+        transport = transport.normalized
     }
 }
 
@@ -719,6 +878,16 @@ extension VLESSLink {
         fields += alpn.map(Optional.some)
         guard ok(host, max: 253), !host.isEmpty, !host.contains(" "), (1...65535).contains(port), alpn.count <= 8,
               fields.allSatisfy({ ok($0) }) else { throw ParseError.incompatible("Недопустимые данные в ссылке VLESS") }
+        // What sing-box itself refuses at start (one such exit would stop the whole plan).
+        var engineOK = !uuid.isEmpty
+        if let f = fingerprint, !Self.fingerprints.contains(f) { engineOK = false }
+        if let f = flow, f != "xtls-rprx-vision" || security == .none { engineOK = false }
+        if !transport.isNormalized { engineOK = false }
+        if security == .reality {
+            if !(publicKey.map(Self.isRealityKey) ?? false) || sni == nil { engineOK = false }
+            if let s = shortID, !Self.isShortID(s) { engineOK = false }
+        }
+        guard engineOK else { throw ParseError.incompatible("Недопустимые данные в ссылке VLESS") }
     }
 }
 
@@ -765,6 +934,51 @@ enum ShareLink: Hashable {
     /// The VLESS key from before transport was part of it (stored hashes); other protocols never had one.
     var legacyKey: String {
         switch self { case .vless(let l): return Subscription.legacyServerKey(l); case .server(let s): return s.key }
+    }
+
+    /// Protocol, credentials, port and transport kind/path; see the note above `Subscription.serverKey`.
+    var identityKey: String {
+        switch self { case .vless(let l): return Subscription.identityKey(l); case .server(let s): return s.identityKey }
+    }
+
+    /// The same server from a newer listing, though its address, SNI, short id or Reality key may have changed:
+    /// same identity and name, or (as before) same name and address.
+    func isSameServer(as other: ShareLink) -> Bool {
+        (identityKey == other.identityKey && name == other.name) || (name == other.name && host == other.host)
+    }
+
+    /// Exact keys this server may have been stored under: the current one, the pre-transport VLESS one, and the
+    /// forms older builds saved before Reality keys and VMess ciphers were normalised ("=" padding, "+/",
+    /// "aes-128-ctr"). For lookups of stored listings (`SubscriptionInfo.servers`, `retired`).
+    var keyHashes: [String] {
+        var keys = [key, legacyKey]
+        switch self {
+        case .vless(var l):
+            if let k = l.publicKey {
+                for old in Self.oldRealityForms(k) { l.publicKey = old; keys.append(Subscription.serverKey(l)) }
+            }
+        case .server(var s):
+            if let k = s.publicKey, s.security == .reality {
+                for old in Self.oldRealityForms(k) { s.publicKey = old; keys.append(s.key) }
+                s.publicKey = k
+            }
+            if s.kind == .vmess && s.method == "auto" { s.method = "aes-128-ctr"; keys.append(s.key) }
+        }
+        var seen = Set<String>()
+        return keys.map(Subscription.sha256Hex).filter { seen.insert($0).inserted }
+    }
+
+    /// Hashes that mark this server as deleted by the user. Store all of them on delete and test any of them on
+    /// refresh (and remove all of them when the user adds it back): the identity-and-name one keeps it deleted when
+    /// the panel rotates its address, SNI or short id; the exact ones match what older builds stored.
+    var ignoreHashes: [String] {
+        keyHashes + [Subscription.sha256Hex("identity|" + identityKey + "|name|" + name)]
+    }
+
+    /// "AAEC…Hh8" as other clients write it: padded, standard alphabet with and without padding.
+    static func oldRealityForms(_ k: String) -> [String] {
+        let std = k.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        return [k + "=", std, std + "="].filter { $0 != k }
     }
     func validate() throws {
         switch self { case .vless(let l): try l.validate(); case .server(let s): try s.validate() }
