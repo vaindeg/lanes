@@ -20,6 +20,8 @@ struct LegacySettings: Equatable {
     var rules: [LegacyRule] = []
     /// Earlier engine versions: what is already loaded.
     var exits = 0, apps = 0, sites = 0, subscriptions = 0
+    /// First version: servers in its file that could not be read (each is skipped, the rest still move over).
+    var unreadable = 0
 
     /// First version: HTTPS proxies move over; SOCKS5 over TLS has no counterpart in the engine.
     var transferable: [LegacyProfile] { profiles.filter(\.isHTTPS) }
@@ -82,27 +84,65 @@ enum LegacyImport {
     /// Set once the offer was answered, so it never comes back.
     static let handledKey = "legacyImportHandled"
 
-    private struct FirstVersionState: Decodable {
-        var profiles: [LegacyProfile]
-        var rules: [LegacyRule]?
+    /// One entry of a list, kept if it decodes: one bad server or rule must not make the whole old file unreadable.
+    private struct Lenient<T: Decodable>: Decodable {
+        var value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
     }
 
-    /// The first version's state.json, moved out of the way of this version's state.json. Safe to call every launch.
+    private struct FirstVersionState: Decodable {
+        var profiles: [Lenient<LegacyProfile>]
+        var rules: [Lenient<LegacyRule>]?
+    }
+
+    /// What state.json holds: this version's on/off state, the first version's settings, or something else.
+    enum StateFile: Equatable { case ours, firstVersion, unknown }
+
+    /// Ours has only the engine, kill switch and revision fields (all optional, so a lenient decode proves nothing).
+    static func classify(_ data: Data) -> StateFile {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return .unknown }
+        if obj["profiles"] is [Any] { return .firstVersion }
+        let known: Set<String> = ["engine", "killSwitch", "revision"]
+        guard Set(obj.keys).isSubset(of: known),
+              obj["engine"].map({ $0 is Bool }) ?? true, obj["killSwitch"].map({ $0 is Bool }) ?? true,
+              (try? JSONDecoder().decode(DesiredState.self, from: data)) != nil else { return .unknown }
+        return .ours
+    }
+
+    /// Moves state.json out of the way before this version writes its own there: the first version's file to where
+    /// the import reads it, anything else not recognisably ours to a dated copy. Never overwrites. Safe every launch.
     static func setAside(in dir: URL) {
         let fm = FileManager.default
         let state = dir.appendingPathComponent("state.json")
-        guard let data = try? Data(contentsOf: state), (try? JSONDecoder().decode(FirstVersionState.self, from: data)) != nil else { return }
-        var target = dir.appendingPathComponent(firstVersionFile)
-        if fm.fileExists(atPath: target.path) {
-            target = dir.appendingPathComponent("first-version-state-\(Int(Date().timeIntervalSince1970)).json")
+        guard let data = try? Data(contentsOf: state) else { return }
+        let stamp = Int(Date().timeIntervalSince1970)
+        var target: URL
+        switch classify(data) {
+        case .ours: return
+        case .firstVersion:
+            target = dir.appendingPathComponent(firstVersionFile)
+            if fm.fileExists(atPath: target.path) { target = dir.appendingPathComponent("first-version-state-\(stamp).json") }
+        case .unknown:
+            target = dir.appendingPathComponent("state.unrecognized-\(stamp).json")
+        }
+        var n = 1
+        while fm.fileExists(atPath: target.path) {
+            target = target.deletingLastPathComponent().appendingPathComponent(target.deletingPathExtension().lastPathComponent + "-\(n).json")
+            n += 1
         }
         try? fm.moveItem(at: state, to: target)
     }
 
-    static func readFirstVersion(in dir: URL) -> (profiles: [LegacyProfile], rules: [LegacyRule])? {
-        guard let data = try? Data(contentsOf: dir.appendingPathComponent(firstVersionFile)),
-              let s = try? JSONDecoder().decode(FirstVersionState.self, from: data) else { return nil }
-        return (s.profiles, s.rules ?? [])
+    /// The first version's servers and rules, each read on its own; `unreadable` counts servers that were skipped.
+    static func readFirstVersion(in dir: URL) -> (profiles: [LegacyProfile], rules: [LegacyRule], unreadable: Int)? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(firstVersionFile)) else { return nil }
+        return parseFirstVersion(data)
+    }
+
+    static func parseFirstVersion(_ data: Data) -> (profiles: [LegacyProfile], rules: [LegacyRule], unreadable: Int)? {
+        guard let s = try? JSONDecoder().decode(FirstVersionState.self, from: data) else { return nil }
+        let profiles = s.profiles.compactMap(\.value)
+        return (profiles, (s.rules ?? []).compactMap(\.value), s.profiles.count - profiles.count)
     }
 
     /// A first-version server password. macOS asks the user first: the item belongs to the old app.

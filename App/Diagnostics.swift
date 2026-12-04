@@ -199,10 +199,15 @@ final class PathWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.lanes.pathwatch")
     private var pending: DispatchWorkItem?
     private var lastKey: String?
+    private var lastMetered: Bool?
 
-    func start(_ handler: @escaping @Sendable (String) -> Void) {
+    /// `handler`: the network changed (debounced). `metered`: the path became expensive (hotspot) or constrained
+    /// (Low Data Mode), or stopped being so; called with the first path too.
+    func start(_ handler: @escaping @Sendable (String) -> Void, metered: (@Sendable (Bool) -> Void)? = nil) {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
+            let m = path.isExpensive || path.isConstrained
+            if m != self.lastMetered { self.lastMetered = m; metered?(m) }
             let key = NetworkDiag.pathKey(path)
             guard let last = self.lastKey else { self.lastKey = key; return }
             guard key != last else { return }

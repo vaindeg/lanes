@@ -34,7 +34,6 @@ extension View {
 struct PowerHero: View {
     @Environment(AppModel.self) var model
     @AppStorage(ProtectionClock.key) private var since: Double = 0
-    @State private var toggledAt: Date?
     var size: CGFloat = 164
     /// Text and spacing of the full layout grow with this (the overview fits the hero to its card); `size` is the button.
     var scale: CGFloat = 1
@@ -50,8 +49,9 @@ struct PowerHero: View {
         case .blockedByKillSwitch: return .closed
         case .noHelper: return .noHelper
         case .failed:
-            // Right after switching on the engine needs a few seconds before it answers.
-            if model.desired.engine, since == 0, let t = toggledAt, model.now.timeIntervalSince(t) < 15 { return .connecting }
+            // Right after switching on (here, on another screen or in the menu bar) the engine needs a few seconds
+            // before it answers.
+            if since == 0, model.engineStarting { return .connecting }
             return .failed
         }
     }
@@ -114,7 +114,6 @@ struct PowerHero: View {
 
     private var powerButton: some View {
         Button {
-            toggledAt = Date()
             model.setEngine(!model.desired.engine, from: compact ? .menuBar : .window)
         } label: {
             face
@@ -358,7 +357,7 @@ struct KillSwitchCard: View {
                 .font(.system(size: 14 * k))
                 .foregroundStyle(on ? Theme.accent : Theme.text2)
                 .frame(width: 18 * k)
-            Text("KILL SWITCH").font(Theme.ui(11 * k, .bold)).tracking(1.1)
+            Text(L("KILL SWITCH")).font(Theme.ui(11 * k, .bold)).tracking(1.1)
             Spacer()
             Toggle("Kill switch", isOn: Binding(get: { on }, set: { model.setKillSwitch($0, from: .window) }))
                 .labelsHidden()
@@ -383,7 +382,8 @@ struct ComponentStrip: View {
     @Environment(AppModel.self) var model
 
     /// Display name and tooltip per flag of `model.componentFlags` (keyed by the model's own name).
-    /// The captions are English in both languages; tooltips go through `L`.
+    /// The captions stay English in Russian too; they and the tooltips go through `L` (Chinese has its own words).
+    /// Grey when off on purpose or not checked yet; red only when something that should work does not.
     private static let names: [String: (String, String)] = [
         "Служба": ("SERVICE", "Служба Lanes с правами администратора"),
         "Движок": ("VPN", "Туннель sing-box"),
@@ -394,23 +394,25 @@ struct ComponentStrip: View {
     var body: some View {
         HStack(spacing: 8) {
             ForEach(model.componentFlags, id: \.0) { flag in
-                let (label, helpRU) = Self.names[flag.0] ?? (flag.0.uppercased(), flag.0)
+                let (labelRU, helpRU) = Self.names[flag.0] ?? (flag.0.uppercased(), flag.0)
+                let label = L(labelRU)
                 let help = L(helpRU)
+                let ok = flag.1 == .ok, fault = flag.1 == .fault
                 VStack(alignment: .leading, spacing: 6) {
                     RoundedRectangle(cornerRadius: 1.5)
-                        .fill(flag.1 ? Theme.accent : Theme.lineStrong)
+                        .fill(ok ? Theme.accent : fault ? Theme.danger : Theme.lineStrong)
                         .frame(height: 4)
-                        .shadow(color: flag.1 ? Theme.accent.opacity(0.5) : .clear, radius: 3)
+                        .shadow(color: ok ? Theme.accent.opacity(0.5) : .clear, radius: 3)
                     // Fixed width: the cell never gets narrower than its label, so "KILL SWITCH" stays on one line.
                     Text(label).font(Theme.ui(9, .semibold)).tracking(0.6)
-                        .foregroundStyle(flag.1 ? Theme.text2 : Theme.danger)
+                        .foregroundStyle(fault ? Theme.danger : Theme.text2)
                         .lineLimit(1).fixedSize()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .help(help)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(label): " + L(flag.1 ? "в порядке" : "не работает"))
+                .accessibilityLabel("\(label): " + L(ok ? "в порядке" : fault ? "не работает" : "выключено или ещё не проверено"))
                 .accessibilityHint(help)
             }
         }
