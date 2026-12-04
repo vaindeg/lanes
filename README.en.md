@@ -51,66 +51,50 @@
 <table>
   <tr>
     <td width="50%">
-      <br>
       <b>🧭 A route for every app</b>
       <br><br>
       Telegram through Germany, Mail through the Netherlands, your bank direct. Each app shows the internet exactly the IP you picked for it.
-      <br>&nbsp;
     </td>
     <td width="50%">
-      <br>
       <b>🌐 A route for every site</b>
       <br><br>
       YouTube through one server, ChatGPT and Claude through the US. Russian sites go direct via a built-in whitelist of 400+ domains.
-      <br>&nbsp;
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <br>
       <b>🛡 System-level kill switch</b>
       <br><br>
       The macOS firewall drops anything that tries to leave outside the tunnel, even while the VPN restarts or crashes.
-      <br>&nbsp;
     </td>
     <td width="50%">
-      <br>
       <b>🔒 No DNS leaks</b>
       <br><br>
       Lookups for routed sites go through your server. Browsers' built-in "secure DNS" can't bypass your rules.
-      <br>&nbsp;
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <br>
       <b>⚡ VPN subscriptions, personal servers and proxies</b>
       <br><br>
       Paste a subscription from a bot or dashboard, a link to your own server or a proxy: Lanes speaks all the popular protocols.
-      <br>&nbsp;
     </td>
     <td width="50%">
-      <br>
       <b>🔁 Auto groups</b>
       <br><br>
       Put several servers in one group: if the current one fails, Lanes switches to the fastest working one.
-      <br>&nbsp;
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <br>
       <b>🎚 Two modes</b>
       <br><br>
       Simple: one button and a whitelist. Advanced: full control over every app and site.
-      <br>&nbsp;
     </td>
     <td width="50%">
-      <br>
       <b>🧾 Fully open source</b>
       <br><br>
       All the code is out in the open, with no telemetry or analytics. Updates are signed: the app installs only the developer's builds.
-      <br>&nbsp;
     </td>
   </tr>
 </table>
