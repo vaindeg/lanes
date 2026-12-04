@@ -22,6 +22,9 @@ enum HelperPaths {
     static let engineLabel = "app.lanes.engine"
     static let helperLabel = "app.lanes.helper"
     static let tunName = "utun199"
+    /// sing-box runs as root in this group (engine plist GroupName), so pf can tell it from other root processes.
+    static let engineGroup = "_lanes"
+    static let enginePlist = "/Library/LaunchDaemons/app.lanes.engine.plist"
     static let logs = ["/Library/Logs/Lanes/engine.log", "/Library/Logs/Lanes/helper.log"]
     /// Root-owned copies of the recovery scripts: they keep working after Lanes.app is deleted.
     static let emergencyOff = root + "/bin/emergency-off.sh"
@@ -72,7 +75,8 @@ struct HelperStatus: Codable, Equatable {
     /// which are what it observes. The app adopts this one. Missing in helpers before this field.
     var requested: DesiredState? = nil
 
-    static let currentVersion = 10
+    /// 11: engine group `_lanes` in pf, new TUN address, network-first DNS for exits (needs the new install script and plist).
+    static let currentVersion = 11
 }
 
 extension RoutingPlan {
@@ -127,23 +131,60 @@ extension RoutingPlan {
 }
 
 enum KillSwitchRules {
-    /// pf rules for the anchor, allow-list style. Only root (sing-box itself) reaches the internet directly;
-    /// everyone else gets the tunnel, loopback and the LAN (except DNS, which must go through the tunnel).
+    /// pf rules for the anchor, allow-list style. Only the engine (sing-box: root in group `_lanes`) reaches the
+    /// internet directly; everyone else gets the tunnel, loopback, the LAN and Tailscale (except DNS, which must go
+    /// through the tunnel; Tailscale's MagicDNS is the one exception).
+    /// `engineGroup` is the gid of `_lanes`; nil (an install from before the group) matches all of root instead.
     /// Loopback, tunnel and LAN pass with `no state`: a plain pass keeps state from the first SYN only, so the
     /// engine's replies to the app on lo0 (and the answers to connections that came in) hit `block all`.
     /// UPnP/SSDP and NAT-PMP/PCP to the router are blocked for apps: the router would tell them the home IP.
-    static func text(tun: String = HelperPaths.tunName) -> String {
+    static func text(tun: String = HelperPaths.tunName, engineGroup: gid_t? = nil) -> String {
         let lan = SingBoxConfig.lanRanges.joined(separator: ", ")
+        let engine = engineGroup.map { "group \($0)" } ?? "user 0"
+        let others = engineGroup.map { "group != \($0)" } ?? "user != 0"
         return """
         table <lanes_lan> const { \(lan) }
         pass out quick on lo0 all no state
         pass out quick on \(tun) all no state
-        block drop out quick proto { tcp udp } from any to any port { 53 853 } user != 0
-        block drop out quick proto udp from any to any port { 1900 5350 5351 } user != 0
+        pass out quick proto { tcp udp } from any to \(SingBoxConfig.tailscaleDNS) port 53 no state
+        block drop out quick proto { tcp udp } from any to any port { 53 853 } \(others)
+        block drop out quick proto udp from any to any port { 1900 5350 5351 } \(others)
         pass out quick from any to <lanes_lan> no state
-        pass out quick proto { tcp udp } from any to any user 0
+        pass out quick proto { tcp udp } from any to any \(engine)
         block drop out quick all
 
         """
+    }
+}
+
+/// What the helper reads and writes with `networksetup -getdnsservers/-setdnsservers`.
+enum SystemDNS {
+    /// The addresses Lanes ever pointed macOS at: this version's and older ones (still set right after an upgrade).
+    static let tunnelAddresses = [SingBoxConfig.tunDNS] + SingBoxConfig.legacyTunDNS
+
+    /// `networksetup -getdnsservers` output, one address per line, or a sentence when none is set.
+    static func servers(_ output: String) -> [String] {
+        let t = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !t.contains(" ") else { return [] }
+        return t.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The service's DNS points into a Lanes tunnel (this one or an older one).
+    static func pointsIntoTunnel(_ output: String) -> Bool {
+        let s = servers(output)
+        return !s.isEmpty && s.allSatisfy(tunnelAddresses.contains)
+    }
+
+    /// What to save (and later restore) as the service's own DNS: its servers, or "Empty" for automatic.
+    /// A tunnel address is never saved: restoring it would leave the Mac without DNS once the engine stops.
+    static func backupValue(_ output: String) -> String {
+        let s = servers(output).filter { !tunnelAddresses.contains($0) }
+        return s.isEmpty ? "Empty" : s.joined(separator: " ")
+    }
+
+    /// Arguments for `-setdnsservers <service>` from a saved value, dropping any tunnel address in it.
+    static func restoreArguments(_ saved: String) -> [String] {
+        let s = saved.split(separator: " ").map(String.init).filter { !tunnelAddresses.contains($0) }
+        return s.isEmpty ? ["Empty"] : s
     }
 }

@@ -2,12 +2,13 @@ import Foundation
 
 /// Builds the sing-box 1.14 config for a routing plan.
 ///
-/// - One TUN inbound catches every app. LAN ranges stay outside it, but 172.19.0.0/16 (the TUN's own
-///   subnet and the DNS address the helper points macOS at) goes inside.
+/// - One TUN inbound catches every app. LAN ranges and Tailscale stay outside it, but 172.31.255.0/24 (the TUN's
+///   own subnet and the DNS address the helper points macOS at) goes inside.
 /// - One loopback SOCKS inbound per exit, usable only by the Lanes app, to check each exit's IP.
 /// - Fake IP DNS: apps get placeholder addresses and the real lookup happens on the VPS (or on the RU
 ///   resolver for direct traffic), so routed apps never resolve on the home IP.
-/// - Rule order: DNS → LAN → probes → sites (optionally per app) → apps → default.
+/// - Exit server names and the captive check ask the network's own resolver first, the configured one second.
+/// - Rule order: DNS → probes → LAN → DoH block → sites (optionally per app) → apps → default.
 enum SingBoxConfig {
     enum BuildError: Error, LocalizedError, Equatable {
         case unknownExit(String)
@@ -33,22 +34,53 @@ enum SingBoxConfig {
         }
     }
 
-    /// The TUN's own subnet and the DNS address macOS is pointed at.
-    static let tunAddress = "172.19.0.1/30"
-    static let tunDNS = "172.19.0.2"
+    /// The TUN's own subnet and the DNS address macOS is pointed at. The top /30 of 172.16.0.0/12: Wi‑Fi networks
+    /// live in 192.168/16, 10/8 and the low 172.16–172.20 range (172.19 broke on some), while 10/8 and
+    /// 100.64/10 (Tailscale) must stay off the TUN as a whole.
+    static let tunAddress = "172.31.255.1/30"
+    static let tunDNS = "172.31.255.2"
+    /// DNS addresses earlier versions pointed macOS at: still ours when DNS is restored after an upgrade.
+    static let legacyTunDNS = ["172.19.0.2"]
+    /// Fake IP pool. /16, not /15: OrbStack and others use 198.19.0.0/16.
+    static let fakeIPRange = "198.18.0.0/16"
 
-    /// Private ranges kept off the TUN. 172.16.0.0/12 is split around 172.19.0.0/16.
+    /// Ranges kept off the TUN (and open in pf). 172.16.0.0/12 is split around 172.31.255.0/24, the TUN's own.
     static let lanRanges = [
-        "10.0.0.0/8", "172.16.0.0/15", "172.18.0.0/16", "172.20.0.0/14", "172.24.0.0/13",
+        "10.0.0.0/8",
+        "172.16.0.0/13", "172.24.0.0/14", "172.28.0.0/15", "172.30.0.0/16", "172.31.0.0/17", "172.31.128.0/18",
+        "172.31.192.0/19", "172.31.224.0/20", "172.31.240.0/21", "172.31.248.0/22", "172.31.252.0/23", "172.31.254.0/24",
         "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
+        // Tailscale and other overlay VPNs (shared address space): they bring their own tunnel.
+        "100.64.0.0/10",
         "fc00::/7", "fe80::/10", "ff00::/8",
     ]
+    /// Tailscale MagicDNS: the only DNS server outside the TUN apps may ask.
+    static let tailscaleDNS = "100.100.100.100"
 
     /// Names that only the local network can answer.
     static let lanSuffixes = ["lan", "home.arpa", "internal", "localdomain", "fritz.box", "router", "captive.apple.com"]
-    /// Names only the home router can answer. captive.apple.com is not here: a router that ignores
-    /// DHCP-INFORM left it unresolved, and macOS then decided the Wi‑Fi had no internet.
+    /// Names only the home router can answer.
     static let routerDNSSuffixes = ["lan", "home.arpa", "internal", "localdomain", "fritz.box", "router"]
+    /// macOS's captive-portal check. Asked of the network's resolver first (a portal network may allow no other),
+    /// then of the configured one: a router that ignores the engine's DHCP query once left it unresolved,
+    /// and macOS then decided the Wi‑Fi had no internet.
+    static let captiveHosts = ["captive.apple.com"]
+
+    /// Browsers' own DNS-over-HTTPS gets real IPs and ECH keys past fake IP, so a routed site matches no rule.
+    /// Firefox turns its DoH off when this canary does not resolve.
+    static let dohCanary = "use-application-dns.net"
+    /// Well-known DoH/DoT hosts (and their subdomains): unresolvable and unreachable for apps.
+    static let dohDomains = [
+        "dns.google", "dns.google.com", "cloudflare-dns.com", "mozilla.cloudflare-dns.com", "chrome.cloudflare-dns.com",
+        "one.one.one.one", "dns.quad9.net", "dns11.quad9.net", "doh.opendns.com", "dns.nextdns.io",
+        "doh.cleanbrowsing.org", "dns.adguard-dns.com", "doh.dns.sb", "dns.twnic.tw", "doh.mullvad.net",
+    ]
+    /// Public resolvers browsers reach by IP. Only TUN traffic on 443/853 is refused: the engine's own
+    /// DNS (`remoteDNS`, often 1.1.1.1) is dialled by the engine and never passes route rules.
+    static let dohIPs = [
+        "1.1.1.1/32", "1.0.0.1/32", "8.8.8.8/32", "8.8.4.4/32", "9.9.9.9/32", "149.112.112.112/32",
+        "2606:4700:4700::1111/128", "2606:4700:4700::1001/128", "2001:4860:4860::8888/128", "2001:4860:4860::8844/128",
+    ]
     /// Reverse lookups of private addresses (Bonjour asks them constantly); no public resolver can answer them.
     static let privateReverseSuffixes = ["10.in-addr.arpa", "168.192.in-addr.arpa", "254.169.in-addr.arpa"]
         + (16...31).map { "\($0).172.in-addr.arpa" } + ["d.f.ip6.arpa", "8.e.f.ip6.arpa", "9.e.f.ip6.arpa", "a.e.f.ip6.arpa", "b.e.f.ip6.arpa"]
@@ -104,17 +136,27 @@ enum SingBoxConfig {
         for e in plan.exits {
             inbounds.append(["type": "socks", "tag": e.probeTag, "listen": "127.0.0.1", "listen_port": plan.probePort(for: e)!])
         }
+        // An outbound's domain_resolver names one server and skips DNS rules. Exit names go to this loopback
+        // DNS inbound instead, so the rules below can try the network's resolver and fall back to the configured one.
+        // UDP on the controller's port: the clash API only holds TCP there, and the port is already checked against probes.
+        let hosts = exitHosts(plan)
+        if !hosts.isEmpty {
+            inbounds.append(["type": "direct", "tag": selfDNSInbound, "listen": "127.0.0.1", "listen_port": plan.controllerPort, "network": "udp"])
+        }
 
         // Outbounds
         var outbounds: [[String: Any]] = [["type": "direct", "tag": "direct"]]
         // WireGuard is an endpoint in sing-box 1.11+, not an outbound; rules and groups use its tag the same way.
         var endpoints: [[String: Any]] = []
         for e in plan.exits {
-            if let p = e.proxy { outbounds.append(proxyOutbound(e, p, via: e.via.flatMap(plan.exit))) }
-            else if let members = e.group, !members.isEmpty { outbounds.append(groupOutbound(e, members: members.compactMap(plan.exit))) }
-            else if let srv = e.server, srv.kind == .wireguard { endpoints.append(wireGuardEndpoint(e, srv)) }
-            else if let srv = e.server { outbounds.append(serverOutbound(e, srv)) }
-            else { outbounds.append(vlessOutbound(e)) }
+            var o: [String: Any]
+            if let p = e.proxy { o = proxyOutbound(e, p, via: e.via.flatMap(plan.exit)) }
+            else if let members = e.group, !members.isEmpty { outbounds.append(groupOutbound(e, members: members.compactMap(plan.exit))); continue }
+            else if let srv = e.server, srv.kind == .wireguard { o = wireGuardEndpoint(e, srv) }
+            else if let srv = e.server { o = serverOutbound(e, srv) }
+            else { o = vlessOutbound(e) }
+            if let host = dialHost(e), !host.isEmpty, !isIPLiteral(host) { o["domain_resolver"] = exitResolver }
+            if o["type"] as? String == "wireguard" { endpoints.append(o) } else { outbounds.append(o) }
         }
 
         // Route rules
@@ -122,6 +164,7 @@ enum SingBoxConfig {
             ["action": "sniff"],
             ["protocol": "dns", "action": "hijack-dns"],
         ]
+        if !hosts.isEmpty { rules.append(["inbound": [selfDNSInbound], "action": "hijack-dns"]) }
         // Probe ports come before the LAN rules: otherwise any local process could use them to reach the LAN as root.
         if !plan.exits.isEmpty {
             let probes = plan.exits.map(\.probeTag)
@@ -139,7 +182,11 @@ enum SingBoxConfig {
             // Hotel/café Wi-Fi login window: the portal is only reachable directly and through the network's own DNS.
             ["process_path_regex": [captivePortalRegex], "action": "resolve", "server": "dns-lan"],
             ["process_path_regex": [captivePortalRegex], "action": "route", "outbound": "direct"],
+            // Browsers' own DoH/DoT, by name (sniffed SNI or fake IP) and by the resolvers' IPs (TCP and QUIC).
+            ["inbound": ["tun-in"], "domain_suffix": dohDomains, "action": "reject"],
+            ["inbound": ["tun-in"], "ip_cidr": dohIPs, "port": [443, 853], "action": "reject"],
         ]
+        var exitSiteDNS: [(domains: [String], exit: ExitProfile)] = []
         for site in plan.sites {
             let entries = site.domains.compactMap(SiteEntry.parse)
             var domains: [String] = [], cidrs: [String] = []
@@ -156,6 +203,7 @@ enum SingBoxConfig {
             if !site.onlyApps.isEmpty { rule["process_path_regex"] = site.onlyApps.flatMap(processRegexes) }
             rule.merge(try outbound(site.target, site.name)) { $1 }
             rules.append(rule)
+            if case .exit(let id) = site.target, !domains.isEmpty, let e = plan.exit(id) { exitSiteDNS.append((domains, e)) }
         }
         for app in plan.apps {
             var rule: [String: Any] = ["process_path_regex": processRegexes(app.bundlePath)]
@@ -192,8 +240,9 @@ enum SingBoxConfig {
         // DNS
         var servers: [[String: Any]] = [
             ["type": "udp", "tag": "dns-direct", "server": plan.directDNS],
+            // The network's own resolver, learnt over DHCP. Not `local`: that follows the system DNS, which points into the TUN.
             ["type": "dhcp", "tag": "dns-lan"],
-            ["type": "fakeip", "tag": "dns-fake", "inet4_range": "198.18.0.0/15", "inet6_range": "2001:2::/48"],
+            ["type": "fakeip", "tag": "dns-fake", "inet4_range": fakeIPRange, "inet6_range": "2001:2::/48"],
         ]
         // Other lookups (A/AAAA get fake IPs below) go through the exit only when everything else does;
         // otherwise one broken exit would break DNS for the whole Mac.
@@ -204,16 +253,38 @@ enum SingBoxConfig {
         if let e = remoteExit {
             servers.append(["type": "https", "tag": "dns-remote", "server": plan.remoteDNS, "detour": e.tag])
         }
-        let dnsRules: [[String: Any]] = [
+        // Sites sent to an exit: their MX/TXT/SRV… lookups go through that exit too, never in plain text from the home IP.
+        var siteDNSRules: [[String: Any]] = []
+        for (domains, e) in exitSiteDNS {
+            let tag = e.id == remoteExit?.id ? "dns-remote" : "dns-via-" + e.tag
+            if !servers.contains(where: { $0["tag"] as? String == tag }) {
+                servers.append(["type": "https", "tag": tag, "server": plan.remoteDNS, "detour": e.tag])
+            }
+            siteDNSRules.append(["domain_suffix": domains, "action": "route", "server": tag])
+        }
+        if !hosts.isEmpty {
+            servers.append(["type": "udp", "tag": selfDNSServer, "server": "127.0.0.1", "server_port": plan.controllerPort])
+        }
+        let networkFirst = captiveHosts + hosts
+        var dnsRules: [[String: Any]] = [
             // Apple's documented opt-out: Private Relay would tunnel past every rule here.
             ["domain": ["mask.icloud.com", "mask-h2.icloud.com"], "action": "predefined", "rcode": "NXDOMAIN"],
+            ["domain": [dohCanary], "action": "predefined", "rcode": "NXDOMAIN"],
+            ["domain_suffix": dohDomains, "action": "predefined", "rcode": "NXDOMAIN"],
             ["domain_suffix": privateReverseSuffixes, "action": "predefined", "rcode": "NXDOMAIN"],
             ["domain_suffix": routerDNSSuffixes, "action": "route", "server": "dns-lan"],
-            ["domain": ["captive.apple.com"], "action": "route", "server": "dns-direct"],
+            // Captive check and exit servers: the network's resolver first (some networks allow no other),
+            // its answer is used whenever it gives one; otherwise the configured resolver, IPv4 only
+            // (some mobile networks drop AAAA queries to outside resolvers, a 10 s wait each).
+            ["domain": networkFirst, "action": "evaluate", "server": "dns-lan"],
+            ["domain": networkFirst, "match_response": true, "response_rcode": "NOERROR", "action": "respond"],
+            ["domain": networkFirst, "query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR"],
+            ["domain": networkFirst, "action": "route", "server": "dns-direct"],
             // HTTPS/SVCB records carry real IP hints and ECH keys that bypass fake IP and SNI rules.
             ["query_type": ["HTTPS", "SVCB"], "action": "predefined", "rcode": "NOERROR"],
             ["query_type": ["A", "AAAA"], "action": "route", "server": "dns-fake"],
         ]
+        dnsRules += siteDNSRules
 
         var config: [String: Any] = [
             "log": ["level": "info", "timestamp": true],
@@ -227,11 +298,43 @@ enum SingBoxConfig {
             "route": route,
             "experimental": [
                 "cache_file": ["enabled": true, "path": plan.cachePath, "store_fakeip": true],
-                "clash_api": ["external_controller": "127.0.0.1:\(plan.controllerPort)", "secret": plan.controllerSecret],
+                // CORS limited to the API's own origin: no web page may read it (the default is "*").
+                "clash_api": ["external_controller": "127.0.0.1:\(plan.controllerPort)", "secret": plan.controllerSecret,
+                              "access_control_allow_origin": ["http://127.0.0.1:\(plan.controllerPort)"],
+                              "access_control_allow_private_network": false],
             ],
         ]
         if !endpoints.isEmpty { config["endpoints"] = endpoints }
         return config
+    }
+
+    static let selfDNSInbound = "dns-self-in"
+    static let selfDNSServer = "dns-self"
+    /// Exit server names: through the DNS rules (network resolver first), IPv4 preferred, IPv6 if that is all there is.
+    /// Direct sites keep `ipv4_only` on the route's default resolver.
+    static let exitResolver: [String: Any] = ["server": selfDNSServer, "strategy": "prefer_ipv4"]
+
+    /// The host the engine itself dials for this exit; nil for groups and for proxies reached through another exit
+    /// (that exit's server resolves the name).
+    static func dialHost(_ e: ExitProfile) -> String? {
+        if let p = e.proxy { return e.via == nil ? p.host : nil }
+        if let s = e.server { return s.host }
+        return e.link?.host
+    }
+
+    /// Exit server names the engine resolves itself, as written and lowercased (DNS rules match the name as asked).
+    static func exitHosts(_ plan: RoutingPlan) -> [String] {
+        var out: [String] = []
+        for e in plan.exits {
+            guard let h = dialHost(e), !h.isEmpty, !isIPLiteral(h) else { continue }
+            for v in [h, h.lowercased()] where !out.contains(v) { out.append(v) }
+        }
+        return out
+    }
+
+    static func isIPLiteral(_ s: String) -> Bool {
+        var a4 = in_addr(), a6 = in6_addr()
+        return inet_pton(AF_INET, s, &a4) == 1 || inet_pton(AF_INET6, s, &a6) == 1
     }
 
     /// Processes allowed to sync the clock directly when the default exit can't carry UDP.

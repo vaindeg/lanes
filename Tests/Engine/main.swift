@@ -101,8 +101,8 @@ let excluded = SingBoxConfig.lanRanges.filter { !$0.contains(":") }.contains { r
     let mask: UInt32 = bits == 0 ? 0 : ~UInt32(0) << (32 - bits)
     return (v4(String(p[0])) & mask) == (tunDNS & mask)
 }
-check(!excluded, "tun DNS 172.19.0.2 stays inside the TUN")
-check(SingBoxConfig.lanRanges.contains("192.168.0.0/16") && SingBoxConfig.lanRanges.contains("172.20.0.0/14"), "LAN ranges excluded")
+check(!excluded, "tun DNS \(SingBoxConfig.tunDNS) stays inside the TUN")
+check(SingBoxConfig.lanRanges.contains("192.168.0.0/16") && SingBoxConfig.lanRanges.contains("172.30.0.0/16") && SingBoxConfig.lanRanges.contains("100.64.0.0/10"), "LAN ranges excluded")
 
 // MARK: Config
 do {
@@ -145,11 +145,12 @@ do {
     let dnsRules = dns["rules"] as! [[String: Any]]
     check(dnsRules.first?["rcode"] as? String == "NXDOMAIN" && (dnsRules.first?["domain"] as? [String])?.contains("mask.icloud.com") == true, "Private Relay disabled")
     check(dnsRules.contains { ($0["query_type"] as? [String]) == ["HTTPS", "SVCB"] && $0["rcode"] as? String == "NOERROR" }, "HTTPS/SVCB answered empty")
-    check(dnsRules.last?["server"] as? String == "dns-fake", "A/AAAA get fake IPs")
+    check(dnsRules.contains { ($0["query_type"] as? [String]) == ["A", "AAAA"] && $0["server"] as? String == "dns-fake" }, "A/AAAA get fake IPs")
     check(dns["final"] as? String == "dns-direct", "default direct: other lookups do not depend on any exit")
     check(!(dns["servers"] as! [[String: Any]]).contains { $0["tag"] as? String == "dns-remote" }, "no remote DNS when default is direct")
     check(dnsRules.contains { ($0["domain_suffix"] as? [String])?.contains("168.192.in-addr.arpa") == true && $0["rcode"] as? String == "NXDOMAIN" }, "private reverse lookups answered locally")
-    check(dnsRules.contains { ($0["domain"] as? [String]) == ["captive.apple.com"] && $0["server"] as? String == "dns-direct" }, "captive check resolves via public DNS")
+    check(dnsRules.contains { ($0["domain"] as? [String]) == ["captive.apple.com"] && $0["action"] as? String == "evaluate" && $0["server"] as? String == "dns-lan" }
+          && dnsRules.contains { ($0["domain"] as? [String]) == ["captive.apple.com"] && $0["server"] as? String == "dns-direct" }, "captive check: network resolver first, public DNS second")
     var viaExit = plan; viaExit.defaultTarget = .exit(viaExit.exits[0].id)
     let dns2 = (try! JSONSerialization.jsonObject(with: SingBoxConfig.json(viaExit)) as! [String: Any])["dns"] as! [String: Any]
     let remote = (dns2["servers"] as! [[String: Any]]).first { $0["tag"] as? String == "dns-remote" }
@@ -328,7 +329,7 @@ let pf = KillSwitchRules.text()
 let pfLines = pf.split(separator: "\n").map(String.init)
 check(pfLines.last == "block drop out quick all", "pf ends with block all")
 check(pf.contains("pass out quick on utun199 all no state") && pf.contains("pass out quick on lo0 all no state") && pf.contains("user 0") && pf.contains("port { 53 853 } user != 0"), "pf allows tunnel and root, blocks user DNS")
-check(!pf.contains("172.16.0.0/12"), "pf LAN table keeps 172.19 out")
+check(!pf.contains("172.16.0.0/12"), "pf LAN table keeps the TUN subnet out")
 if let upnp = pfLines.firstIndex(where: { $0.contains("1900 5350 5351") }), let lanPass = pfLines.firstIndex(where: { $0.contains("<lanes_lan> no state") }) {
     check(upnp < lanPass && pfLines[upnp].contains("user != 0"), "pf blocks UPnP/NAT-PMP for apps before the LAN pass")
 } else { check(false, "pf blocks UPnP/NAT-PMP for apps before the LAN pass") }
@@ -785,6 +786,149 @@ if let s = try? ServerLink.parse("ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=v
     check(s.pluginOpts == "tls;host=a.example.com", "cert= dropped from plugin options")
 } else { check(false, "v2ray-plugin link with cert= still parses") }
 check(ServerLink.safePluginOpts("tls; CERT=/etc/master.passwd;certRaw=abc") == "tls;certRaw=abc", "cert= dropped, certRaw kept")
+
+// MARK: pre-release audit: DNS leaks, DoH, engine group, CORS, network DNS, Tailscale, addresses
+do {
+    func inLAN(_ ip: String) -> Bool {
+        SingBoxConfig.lanRanges.filter { !$0.contains(":") }.contains { r in
+            let p = r.split(separator: "/"); let bits = Int(p[1])!
+            let mask: UInt32 = bits == 0 ? 0 : ~UInt32(0) << (32 - bits)
+            return (v4(String(p[0])) & mask) == (v4(ip) & mask)
+        }
+    }
+    // Addresses: the TUN /30 stays inside, the rest of 172.16/12 (old 172.19 included) and Tailscale stay outside.
+    check(SingBoxConfig.tunAddress == "172.31.255.1/30" && SingBoxConfig.tunDNS == "172.31.255.2", "TUN moved to 172.31.255.0/30")
+    check(!inLAN("172.31.255.1") && !inLAN("172.31.255.2") && inLAN("172.31.254.255") && inLAN("172.16.0.1") && inLAN("172.19.0.2") && inLAN("172.30.9.9"),
+          "172.16/12 is LAN except the TUN's /24")
+    check(inLAN("100.64.0.1") && inLAN("100.127.255.254") && inLAN("100.100.100.100") && !inLAN("100.128.0.1"), "Tailscale range kept off the TUN")
+    check(SingBoxConfig.fakeIPRange == "198.18.0.0/16", "fake IP pool leaves 198.19/16 (OrbStack) alone")
+
+    // Exits with names, with IPs, a proxy through an exit and a WireGuard one.
+    let vlh = ExitProfile(name: "VLH", code: "nl", share: try ShareLink.parse("vless://\(uuid)@NL.Example.com:443?type=tcp&security=reality&pbk=\(pbk)&sid=ab&sni=www.microsoft.com&fp=chrome#V"))
+    let hyh = ExitProfile(name: "HYH", code: "fi", share: try ShareLink.parse("hysteria2://pw@hy.example.com:443/?sni=hy.example.com#H"))
+    let wgh = ExitProfile(name: "WGH", code: "de", share: try ShareLink.parse("wireguard://\(wgPriv.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)@wg.example.net:51820?publickey=\(wgPub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)&address=10.66.0.2%2F32#W"))
+    let ip = ExitProfile(name: "IP", code: "us", share: try ShareLink.parse(trWS))
+    let pxv = ExitProfile(name: "PXV", code: "px", proxy: try ProxyServer.parse("proxy.example.org:8000"), via: vlh.id)
+    var p = RoutingPlan(exits: [vlh, hyh, wgh, ip, pxv])
+    p.probeClientPath = "/Applications/Lanes.app"
+    p.sites = [
+        SiteRoute(name: "YT", domains: ["youtube.com"], target: .exit(vlh.id), onlyApps: ["/Applications/Google Chrome.app"]),
+        SiteRoute(name: "Mail", domains: ["proton.me", "10.9.0.0/16"], target: .exit(hyh.id)),
+        SiteRoute(name: "OnlyIP", domains: ["10.8.0.0/16"], target: .exit(wgh.id)),
+        SiteRoute(name: "Gos", domains: ["gosuslugi.ru"], target: .direct),
+        SiteRoute(name: "Ads", domains: ["ads.example"], target: .block),
+    ]
+    let c = try SingBoxConfig.build(p)
+    let dns = c["dns"] as! [String: Any]
+    let servers = dns["servers"] as! [[String: Any]], dr = dns["rules"] as! [[String: Any]]
+    let route = c["route"] as! [String: Any], rr = route["rules"] as! [[String: Any]]
+    func server(_ tag: String?) -> [String: Any]? { servers.first { $0["tag"] as? String == tag } }
+    let fake = dr.firstIndex { ($0["query_type"] as? [String]) == ["A", "AAAA"] && $0["server"] as? String == "dns-fake" } ?? -1
+
+    // 1. Other record types of exit-routed sites go through that exit, after the fake-IP rule.
+    let ytDNS = dr.firstIndex { ($0["domain_suffix"] as? [String]) == ["youtube.com"] }
+    let mailDNS = dr.firstIndex { ($0["domain_suffix"] as? [String]) == ["proton.me"] }
+    check(ytDNS != nil && mailDNS != nil && ytDNS! > fake && mailDNS! > ytDNS!, "exit sites get DNS rules after fake IP, in site order")
+    check(server(dr[ytDNS ?? 0]["server"] as? String)?["detour"] as? String == vlh.tag && server(dr[ytDNS ?? 0]["server"] as? String)?["type"] as? String == "https"
+          && dr[ytDNS ?? 0]["process_path_regex"] == nil, "MX/TXT of an exit site: DoH through that exit, for every app")
+    check(server(dr[mailDNS ?? 0]["server"] as? String)?["detour"] as? String == hyh.tag, "each exit gets its own DNS detour")
+    check(!dr.contains { ($0["domain_suffix"] as? [String])?.contains("gosuslugi.ru") == true || ($0["domain_suffix"] as? [String])?.contains("ads.example") == true },
+          "direct and blocked sites add no DNS rule")
+    check(dns["final"] as? String == "dns-direct", "default direct: final DNS still direct")
+    var viaDefault = p; viaDefault.defaultTarget = .exit(vlh.id)
+    let dr2 = ((try SingBoxConfig.build(viaDefault))["dns"] as! [String: Any])["rules"] as! [[String: Any]]
+    check(dr2.first { ($0["domain_suffix"] as? [String]) == ["youtube.com"] }?["server"] as? String == "dns-remote", "site through the default exit reuses dns-remote")
+
+    // 2. DoH/ECH: canary and DoH names fail, DoH IPs on 443/853 are refused, only for TUN traffic.
+    check(dr.contains { ($0["domain"] as? [String]) == [SingBoxConfig.dohCanary] && $0["rcode"] as? String == "NXDOMAIN" }, "Firefox DoH canary answered NXDOMAIN")
+    let dohDNS = dr.firstIndex { ($0["domain_suffix"] as? [String]) == SingBoxConfig.dohDomains && $0["rcode"] as? String == "NXDOMAIN" }
+    check(dohDNS != nil && dohDNS! < fake, "DoH hosts answered NXDOMAIN before fake IP")
+    let dohName = rr.firstIndex { ($0["domain_suffix"] as? [String]) == SingBoxConfig.dohDomains && $0["action"] as? String == "reject" }
+    let dohIP = rr.firstIndex { ($0["ip_cidr"] as? [String]) == SingBoxConfig.dohIPs && $0["action"] as? String == "reject" }
+    let firstSite = rr.firstIndex { ($0["domain_suffix"] as? [String]) == ["youtube.com"] }
+    check(dohName != nil && dohIP != nil && firstSite != nil && dohName! < firstSite! && dohIP! < firstSite!, "DoH rejected before any site or app rule")
+    check(rr[dohIP ?? 0]["port"] as? [Int] == [443, 853] && rr[dohIP ?? 0]["inbound"] as? [String] == ["tun-in"]
+          && rr[dohName ?? 0]["inbound"] as? [String] == ["tun-in"], "DoH block only for TUN traffic on 443/853")
+    check(SingBoxConfig.dohIPs.contains("1.1.1.1/32") && SingBoxConfig.dohIPs.contains("2001:4860:4860::8888/128") && SingBoxConfig.dohDomains.contains("dns.google"), "DoH lists")
+    let remote = ((try SingBoxConfig.build(viaDefault))["dns"] as! [String: Any])["servers"] as! [[String: Any]]
+    check(remote.contains { $0["tag"] as? String == "dns-remote" && $0["server"] as? String == p.remoteDNS }, "engine's own DoH upstream (1.1.1.1) is untouched: it never passes route rules")
+
+    // 3. pf: the engine group when there is one, root as before when not.
+    let pfg = KillSwitchRules.text(engineGroup: 250)
+    check(pfg.contains("pass out quick proto { tcp udp } from any to any group 250") && pfg.contains("port { 53 853 } group != 250")
+          && pfg.contains("port { 1900 5350 5351 } group != 250") && !pfg.contains("user 0"), "pf lets out only the _lanes group")
+    let pfr = KillSwitchRules.text(engineGroup: nil)
+    check(pfr.contains("from any to any user 0") && pfr.contains("port { 53 853 } user != 0") && !pfr.contains("group"), "pf falls back to root without the group")
+    check(pfr == KillSwitchRules.text(), "pf default is the fallback")
+    let pfl = pfg.split(separator: "\n").map(String.init)
+    let ts = pfl.firstIndex { $0.contains("to \(SingBoxConfig.tailscaleDNS) port 53") }, dnsBlock = pfl.firstIndex { $0.contains("port { 53 853 }") }
+    check(ts != nil && dnsBlock != nil && ts! < dnsBlock! && pfl[ts!].hasPrefix("pass out quick"), "pf: MagicDNS allowed, before the DNS block")
+    check(pfl.first?.contains("100.64.0.0/10") == true && pfl.last == "block drop out quick all", "pf: Tailscale in the LAN table, block all last")
+
+    // 4. Clash API readable by no web page.
+    let api = (c["experimental"] as! [String: Any])["clash_api"] as! [String: Any]
+    check(api["access_control_allow_origin"] as? [String] == ["http://127.0.0.1:\(p.controllerPort)"] && api["access_control_allow_private_network"] as? Bool == false,
+          "clash API CORS limited to its own origin")
+
+    // 5 and 8. Exit names: network resolver first, IPv4 preferred; direct sites stay IPv4-only.
+    func ob(_ e: ExitProfile) -> [String: Any] {
+        ((c["outbounds"] as! [[String: Any]]) + (c["endpoints"] as? [[String: Any]] ?? [])).first { $0["tag"] as? String == e.tag } ?? [:]
+    }
+    let res = ob(vlh)["domain_resolver"] as? [String: Any]
+    check(res?["server"] as? String == SingBoxConfig.selfDNSServer && res?["strategy"] as? String == "prefer_ipv4", "exit name resolved with prefer_ipv4 through the DNS rules")
+    check(ob(hyh)["domain_resolver"] != nil && ob(wgh)["domain_resolver"] != nil, "hysteria2 and WireGuard names too")
+    check(ob(ip)["domain_resolver"] == nil && ob(pxv)["domain_resolver"] == nil, "no resolver for IP exits or proxies behind an exit")
+    check((route["default_domain_resolver"] as? [String: Any])?["strategy"] as? String == "ipv4_only", "direct sites still IPv4 only")
+    let selfIn = (c["inbounds"] as! [[String: Any]]).first { $0["tag"] as? String == SingBoxConfig.selfDNSInbound }
+    check(selfIn?["listen"] as? String == "127.0.0.1" && selfIn?["listen_port"] as? Int == p.controllerPort && selfIn?["network"] as? String == "udp", "loopback DNS inbound on the controller port, UDP")
+    check(server(SingBoxConfig.selfDNSServer)?["server_port"] as? Int == p.controllerPort, "exit resolver points at it")
+    check(rr.firstIndex { ($0["inbound"] as? [String]) == [SingBoxConfig.selfDNSInbound] && $0["action"] as? String == "hijack-dns" } == 2, "its queries go to the DNS rules")
+    let hosts = ["captive.apple.com", "nl.example.com", "hy.example.com", "wg.example.net"]
+    let ev = dr.firstIndex { ($0["domain"] as? [String]) == hosts && $0["action"] as? String == "evaluate" && $0["server"] as? String == "dns-lan" }
+    check(ev != nil && ev! < fake, "captive check and exit names: network resolver first, before fake IP")
+    if let ev, ev + 3 < dr.count {
+        check(dr[ev + 1]["action"] as? String == "respond" && dr[ev + 1]["match_response"] as? Bool == true && dr[ev + 1]["response_rcode"] as? String == "NOERROR",
+              "its answer is used whenever it gives one")
+        check(dr[ev + 2]["query_type"] as? [String] == ["AAAA"] && dr[ev + 2]["rcode"] as? String == "NOERROR", "fallback: no AAAA wait on outside resolvers")
+        check(dr[ev + 3]["server"] as? String == "dns-direct" && dr[ev + 3]["domain"] as? [String] == hosts, "fallback: configured resolver")
+    } else { check(false, "network-first DNS chain") }
+    check(servers.contains { $0["tag"] as? String == "dns-lan" && $0["type"] as? String == "dhcp" }, "network resolver learnt over DHCP")
+    var ipOnly = RoutingPlan(exits: [ip]); ipOnly.defaultTarget = .exit(ip.id)
+    let co = try SingBoxConfig.build(ipOnly)
+    check(!(co["inbounds"] as! [[String: Any]]).contains { $0["tag"] as? String == SingBoxConfig.selfDNSInbound }
+          && !((co["dns"] as! [String: Any])["servers"] as! [[String: Any]]).contains { $0["tag"] as? String == SingBoxConfig.selfDNSServer }, "no loopback DNS without exit names")
+    check(SingBoxConfig.exitHosts(RoutingPlan(exits: [vlh, vlh])) == ["nl.example.com"] && SingBoxConfig.isIPLiteral("2001:db8::5") && !SingBoxConfig.isIPLiteral("a.b"), "exit host list")
+
+    // 7. DNS restore after an upgrade from the 172.19 TUN.
+    check(SystemDNS.pointsIntoTunnel("172.19.0.2\n") && SystemDNS.pointsIntoTunnel(SingBoxConfig.tunDNS) && !SystemDNS.pointsIntoTunnel("8.8.8.8")
+          && !SystemDNS.pointsIntoTunnel("There aren't any DNS Servers set on Wi-Fi."), "old and new tunnel DNS recognised")
+    check(SystemDNS.backupValue("172.19.0.2") == "Empty" && SystemDNS.backupValue("There aren't any DNS Servers set on Wi-Fi.") == "Empty"
+          && SystemDNS.backupValue("8.8.8.8\n1.1.1.1\n") == "8.8.8.8 1.1.1.1", "a tunnel address is never saved as the user's DNS")
+    check(SystemDNS.restoreArguments("172.19.0.2") == ["Empty"] && SystemDNS.restoreArguments("Empty") == ["Empty"]
+          && SystemDNS.restoreArguments("1.1.1.1 8.8.8.8") == ["1.1.1.1", "8.8.8.8"], "restore drops tunnel addresses")
+    let cwd = FileManager.default.currentDirectoryPath
+    if let sh = try? String(contentsOfFile: cwd + "/Daemon/restore-common.sh", encoding: .utf8) {
+        check(SystemDNS.tunnelAddresses.allSatisfy { sh.contains($0.replacingOccurrences(of: ".", with: "\\.")) }, "restore-common.sh knows every tunnel DNS address")
+    }
+    if let plist = NSDictionary(contentsOfFile: cwd + "/Daemon/app.lanes.engine.plist") {
+        check(plist["GroupName"] as? String == HelperPaths.engineGroup && plist["UserName"] == nil, "engine runs as root in group _lanes")
+    }
+
+    // sing-box accepts it.
+    let bin = cwd + "/Vendor/sing-box"
+    if FileManager.default.isExecutableFile(atPath: bin) {
+        for (n, plan) in [("direct", p), ("exit", viaDefault), ("ip", ipOnly)] {
+            let file = NSTemporaryDirectory() + "lanes-audit-\(n)-\(UUID().uuidString).json"
+            try SingBoxConfig.json(plan).write(to: URL(fileURLWithPath: file))
+            let pr = Process(); pr.executableURL = URL(fileURLWithPath: bin); pr.arguments = ["check", "-c", file]
+            let pipe = Pipe(); pr.standardOutput = pipe; pr.standardError = pipe
+            try pr.run(); pr.waitUntilExit()
+            let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            check(pr.terminationStatus == 0, "sing-box check: audit plan \(n)\(out.isEmpty ? "" : ": " + out)")
+            try? FileManager.default.removeItem(atPath: file)
+        }
+    } else { print("skip sing-box check: Vendor/sing-box not found") }
+} catch { check(false, "audit config: \(error)") }
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
