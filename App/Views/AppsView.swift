@@ -197,8 +197,7 @@ struct AppsView: View {
 
     // MARK: WebKit
 
-    static let webKitShort = "Страницы грузит macOS, часть трафика мимо правила"
-    static let webKitLong = "Приложение показывает веб-страницы через WebKit, как Safari. Их загружает системный процесс macOS, и правило для самого приложения его не ловит: этот трафик пойдёт по маршруту «Остальные приложения». Надёжнее всего: весь трафик через сервер, нужное — напрямую."
+    static let webKitLong = "Встроенные в приложение веб-страницы (например, превью ссылок) macOS загружает отдельно, и это правило на них не действует: они идут по маршруту «Остальные приложения»."
 
     /// Sent to a server or blocked while the rest go elsewhere: its web pages would still take the default route.
     private func webKitWarning(_ item: Item) -> Bool {
@@ -231,12 +230,19 @@ struct AppsView: View {
         HStack(spacing: 10) {
             AppIcon(path: item.path, size: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(Theme.ui(12, .semibold)).lineLimit(1).truncationMode(.tail)
-                // The bundle id in mono; «not found», Safari's reason and the WebKit warning are words.
-                let webKit = webKitWarning(item)
-                Text(item.reason.map(L) ?? (webKit ? L(Self.webKitShort) : L(item.sub)))
-                    .font(item.app != nil && item.reason == nil && !webKit ? Theme.mono(10) : Theme.ui(10))
-                    .foregroundStyle(item.reason == nil && !webKit ? Theme.text2 : Theme.warning)
+                HStack(spacing: 5) {
+                    Text(item.name).font(Theme.ui(12, .semibold)).lineLimit(1).truncationMode(.tail)
+                    // A quiet mark, not a line in place of the bundle id: the risk is real but small.
+                    if webKitWarning(item) {
+                        Image(systemName: "exclamationmark.circle").font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.warning).help(L(Self.webKitLong))
+                            .accessibilityLabel(L(Self.webKitLong))
+                    }
+                }
+                // The bundle id in mono; «not found» and Safari's reason are words.
+                Text(item.reason.map(L) ?? L(item.sub))
+                    .font(item.app != nil && item.reason == nil ? Theme.mono(10) : Theme.ui(10))
+                    .foregroundStyle(item.reason == nil ? Theme.text2 : Theme.warning)
                     .lineLimit(1).truncationMode(.tail)
             }
             .frame(maxWidth: nameMax.map { $0 - 34 } ?? .infinity, alignment: .leading)
