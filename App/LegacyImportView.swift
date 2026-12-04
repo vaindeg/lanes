@@ -36,6 +36,7 @@ struct LegacyImportView: View {
                     if l.source == .firstVersion {
                         Button(L("Не переносить")) { withAnimation(.easeInOut(duration: 0.3)) { model.skipFirstVersion() } }
                             .buttonStyle(OutlineButtonStyle())
+                            .disabled(model.legacyBusy)
                         Button {
                             Task { await model.importFirstVersion() }
                         } label: {
@@ -45,7 +46,8 @@ struct LegacyImportView: View {
                             }
                         }
                         .buttonStyle(PrimaryButtonStyle())
-                        .disabled(model.legacyBusy)
+                        // Nothing to bring over: only «Не переносить» makes sense.
+                        .disabled(model.legacyBusy || (l.transferable.isEmpty && l.transferableRules.isEmpty))
                     } else {
                         Button(L("Начать с чистого листа")) { withAnimation(.easeInOut(duration: 0.3)) { model.discardEarlier() } }
                             .buttonStyle(OutlineButtonStyle())

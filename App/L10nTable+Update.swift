@@ -42,8 +42,6 @@ extension L10nTable {
         ("Или командой в Терминале", "Or with a Terminal command"),
         ("Служба устарела. Нажмите «Обновить службу» и введите пароль от Mac: его спрашивает macOS, Lanes его не видит.",
          "The service is outdated. Click “Update service” and enter your Mac password: macOS asks for it, Lanes never sees it."),
-        ("Установите службу: нажмите кнопку и введите пароль от Mac. Его спрашивает macOS, Lanes его не видит.",
-         "Install the service: click the button and enter your Mac password. macOS asks for it, Lanes never sees it."),
     ]
 
     static let zhUpdatePairs: [(String, String)] = [
@@ -87,7 +85,5 @@ extension L10nTable {
         ("Или командой в Терминале", "或在终端中运行命令"),
         ("Служба устарела. Нажмите «Обновить службу» и введите пароль от Mac: его спрашивает macOS, Lanes его не видит.",
          "服务已过期。点击“更新服务”并输入 Mac 密码：密码由 macOS 询问，Lanes 看不到。"),
-        ("Установите службу: нажмите кнопку и введите пароль от Mac. Его спрашивает macOS, Lanes его не видит.",
-         "安装服务：点击按钮并输入 Mac 密码。密码由 macOS 询问，Lanes 看不到。"),
     ]
 }

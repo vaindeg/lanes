@@ -56,7 +56,7 @@ struct ExitsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.gap) {
                     if !model.plan.exits.isEmpty && !model.engineRunning {
-                        Text(L("Движок выключен: «Пинг» меряет задержку до сервера (TCP), внешний IP виден при включённом движке."))
+                        Text(L("VPN выключен: «Пинг» меряет задержку до сервера (TCP), внешний IP виден при включённом VPN."))
                             .font(Theme.ui(10)).foregroundStyle(Theme.text2).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let error = model.subsLoadError {
@@ -104,12 +104,8 @@ struct ExitsView: View {
             if !model.plan.exits.isEmpty {
                 ExitsSummary(exits: model.plan.exits).tourAnchor("vpn.summary", radius: 4).padding(.leading, 12)
             }
+            // Errors show in `ErrorBanner` over the screen (wrapped, selectable), not cut to one line here.
             Spacer(minLength: 12)
-            if let error = model.lastError {
-                Text(L(error)).font(Theme.ui(11)).foregroundStyle(Theme.danger).lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: 360, alignment: .trailing)
-                    .help(L(error))
-            }
             Button(L("Проверить все")) { model.trace("нажато «Проверить все»"); model.checkAll() }
                 .buttonStyle(OutlineButtonStyle()).disabled(model.plan.exits.isEmpty)
                 .tourAnchor("vpn.checkAll", onEdge: true)
@@ -280,7 +276,7 @@ struct ExitsView: View {
     static func summary(_ s: SubscriptionInfo) -> String {
         var parts: [String] = []
         if let left = s.left { parts.append(L("осталось \(AppModel.gb(left))")) } else if s.total == 0 { parts.append(L("без лимита")) }
-        if let e = s.expire { parts.append(L("до \(e.formatted(date: .numeric, time: .omitted))")) }
+        if let e = s.expire { parts.append(L("до \(e.formatted(Date.FormatStyle(date: .numeric, time: .omitted, locale: Lang.locale)))")) }
         return parts.joined(separator: " · ")
     }
 
@@ -440,10 +436,11 @@ struct SubscriptionsTotal: View {
         let nearest = subs.compactMap(\.expire).min()
         HStack(spacing: 18) {
             CapsLabel(text: "Подписки: \(subs.count)", size: 10)
-            Text(L("осталось") + " " + (limited.isEmpty ? L("без лимита") : L(AppModel.gb(left))) + (limited.count < subs.count && !limited.isEmpty ? " + " + L("без лимита") : ""))
+            // «осталось 12 ГБ» as one phrase, so English can say "12 GB left".
+            Text((limited.isEmpty ? L("без лимита") : L("осталось \(AppModel.gb(left))")) + (limited.count < subs.count && !limited.isEmpty ? " + " + L("без лимита") : ""))
                 .font(Theme.ui(11, .medium))
             if let d = nearest {
-                Text(L("ближайшая заканчивается") + " " + d.formatted(date: .numeric, time: .omitted)).font(Theme.ui(11)).foregroundStyle(Theme.text2)
+                Text(L("ближайшая заканчивается") + " " + d.formatted(Date.FormatStyle(date: .numeric, time: .omitted, locale: Lang.locale))).font(Theme.ui(11)).foregroundStyle(Theme.text2)
             }
             Spacer()
         }
@@ -526,6 +523,7 @@ struct ExitCard: View {
         let h = model.health[exit.id]
         VStack(alignment: .leading, spacing: 10) {
             header
+            if model.skipsCertCheck(exit) { InsecureCertNote() }
             // Horizontal dividers set the metrics apart from the header and from «who uses it».
             Divider1()
             metrics(h)
@@ -614,7 +612,7 @@ struct ExitCard: View {
                     ipLine(h, withCountry: false)
                 }
                 .frame(height: 16)
-                .help(h?.ip.map { ip in country(h).map { "\(ip) · \($0)" } ?? ip } ?? L("IP появится после проверки при включённом движке"))
+                .help(h?.ip.map { ip in country(h).map { "\(ip) · \($0)" } ?? ip } ?? L("IP появится после проверки при включённом VPN"))
             }
             GridRow {
                 key("Протокол")
@@ -765,6 +763,8 @@ struct ExitEditor: View {
     @State private var info: String?
     @State private var busy = false
     @State private var confirmDelete = false
+    /// The subscription loaded: the main button turns into «Готово».
+    @State private var imported = false
 
     private var preview: ShareLink? { try? ShareLink.parse(draft.link) }
     private var serverExits: [ExitProfile] { model.plan.exits.filter { $0.isServer && $0.id != draft.exitID } }
@@ -900,7 +900,7 @@ struct ExitEditor: View {
 
     private var groupForm: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("Выберите серверы. Движок раз в минуту проверяет каждый, держится за рабочий и сам переходит на другой, если тот отвалился. Начинает с самого быстрого."))
+            Text(L("Выберите серверы. Lanes раз в минуту проверяет каждый, держится за рабочий и сам переходит на другой, если тот отвалился. Начинает с самого быстрого."))
                 .font(Theme.ui(10)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
@@ -914,7 +914,7 @@ struct ExitEditor: View {
                                 ExitChip(exit: e, size: 22)
                                 Text(e.name.withoutFlags).font(Theme.ui(12))
                                 Spacer()
-                                Text(L(model.health[e.id]?.latencyText ?? "")).font(Theme.mono(10)).foregroundStyle(Theme.text2)
+                                Text(L(model.health[e.id]?.latencyText ?? "")).font(Theme.display(11)).monospacedDigit().foregroundStyle(Theme.text2)
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
@@ -933,10 +933,17 @@ struct ExitEditor: View {
             }
             Spacer()
             if busy { ProgressView().controlSize(.small) }
-            Button(L("Отмена")) { model.trace("окно сервера закрыто без сохранения"); dismiss() }.buttonStyle(OutlineButtonStyle())
-            Button(L(draft.mode == .subscription ? "Загрузить серверы" : "Сохранить")) { save() }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(busy || !canSave(isNew: isNew))
+            if imported {
+                // The subscription is in: nothing left to do here.
+                Button(L("Готово")) { dismiss() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+            } else {
+                Button(L("Отмена")) { model.trace("окно сервера закрыто без сохранения"); dismiss() }.buttonStyle(OutlineButtonStyle())
+                Button(L(draft.mode == .subscription ? "Загрузить серверы" : "Сохранить")) { save() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(busy || !canSave(isNew: isNew))
+            }
         }
     }
 
@@ -972,7 +979,8 @@ struct ExitEditor: View {
                 do {
                     let summary = try await model.importSubscription(url, sameAsHapp: same)
                     busy = false
-                    info = summary + ". " + L("Окно можно закрыть.")
+                    info = summary
+                    imported = true
                 } catch {
                     busy = false
                     self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -982,9 +990,11 @@ struct ExitEditor: View {
             do {
                 if draft.mode == .group {
                     if let id = draft.exitID {
-                        try model.updateGroup(id, name: draft.name.isEmpty ? "Авто" : draft.name, code: draft.code.isEmpty ? "au" : draft.code, members: draft.members)
+                        try model.updateGroup(id, name: draft.name.isEmpty ? L("Авто") : draft.name, code: draft.code.isEmpty ? L("авт") : draft.code, members: draft.members)
                     } else {
-                        try model.addGroupExit(name: draft.name, code: draft.code, members: draft.members)
+                        // Unnamed: «Авто» in the interface language; not "au", which would show the Australian flag.
+                        try model.addGroupExit(name: draft.name.isEmpty ? L("Авто") : draft.name, code: draft.code.isEmpty ? L("авт") : draft.code,
+                                               members: draft.members)
                     }
                 } else if draft.mode == .proxy {
                     let p = try draft.proxy()
@@ -1059,7 +1069,7 @@ struct SubscriptionPanel: View {
         VStack(alignment: .leading, spacing: 4) {
             CapsLabel(text: "Действует до", size: 8).lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(sub.expire.map { $0.formatted(date: .numeric, time: .omitted) } ?? "—")
+                Text(sub.expire.map { $0.formatted(Date.FormatStyle(date: .numeric, time: .omitted, locale: Lang.locale)) } ?? "—")
                     .font(Theme.display(16, .medium)).monospacedDigit().foregroundStyle(Theme.text)
                 if let e = sub.expire {
                     // Run out even by an hour is «истекла», not «0 дн.» (Int() rounds toward zero).
@@ -1106,7 +1116,7 @@ struct SubscriptionPanel: View {
     private var tooltip: String {
         var lines = [sub.host]
         if let e = sub.lastError { lines.append(L(e)) }
-        else if let d = sub.updatedAt { lines.append(L("обновлено") + " \(d.formatted(.relative(presentation: .named)))") }
+        else if let d = sub.updatedAt { lines.append(L("обновлено") + " \(d.formatted(Date.RelativeFormatStyle(presentation: .named, locale: Lang.locale)))") }
         if let total = sub.total, total > 0, let used = sub.used {
             lines.append(L("Использовано") + ": \(Int((min(1, Double(used) / Double(total)) * 100).rounded()))%")
         }

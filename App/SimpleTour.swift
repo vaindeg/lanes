@@ -13,21 +13,32 @@ enum SimpleTour {
 
     enum Scope: Equatable { case hub, settings }
 
-    static func steps(_ scope: Scope) -> [Onboarding.Step] {
+    static func steps(_ scope: Scope, _ s: TourSetup = TourSetup()) -> [Onboarding.Step] {
         switch scope {
-        case .hub: return [
-            Onboarding.Step(section: .overview, spot: ["simple.power"], title: "Кнопка включения",
-                            lines: ["Включает VPN: весь трафик пойдёт через выбранный сервер, сайты увидят его IP, а не ваш."]),
-            Onboarding.Step(section: .overview, spot: ["simple.killSwitch"], title: "Kill switch",
-                            lines: ["Закрывает интернет, пока VPN выключен, чтобы ваш настоящий IP никуда не ушёл."]),
-            Onboarding.Step(section: .overview, spot: ["simple.whitelist"], title: "Белые списки",
-                            lines: [WhitelistCard.helpText + "."]),
-            Onboarding.Step(section: .overview, spot: ["simple.vpn"], extra: ["simple.add"], title: "VPN",
-                            lines: ["«Добавить»: ссылка на подписку, ссылка на сервер или прокси.",
-                                    "Нажмите на сервер, и весь трафик пойдёт через него.",
-                                    "«Группа» сама выбирает лучший рабочий сервер. Значок справа в её строке открывает список серверов группы.",
-                                    "Нужно больше контроля над приложениями и сайтами — включите продвинутый режим в настройках."]),
-        ]
+        case .hub:
+            // First what is missing: the service (on Settings), then a server.
+            var first: [Onboarding.Step] = []
+            if s.serviceMissing {
+                first.append(Onboarding.Step(section: .system, spot: ["settings.vpn"], setup: true, title: "Сначала установите службу",
+                                             lines: Onboarding.installLines))
+            }
+            if s.noServers {
+                first.append(Onboarding.Step(section: .overview, spot: ["simple.add"], setup: true, title: "Добавьте VPN",
+                                             lines: ["Серверов пока нет. Нажмите «Добавить» и вставьте ссылку на подписку от VPN-сервиса, ссылку на сервер или прокси."]))
+            }
+            return first + [
+                Onboarding.Step(section: .overview, spot: ["simple.power"], title: "Кнопка включения",
+                                lines: ["Включает VPN: весь трафик пойдёт через выбранный сервер, сайты увидят его IP, а не ваш."]),
+                Onboarding.Step(section: .overview, spot: ["simple.killSwitch"], title: "Kill switch",
+                                lines: ["Закрывает интернет, пока VPN выключен, чтобы ваш настоящий IP никуда не ушёл."]),
+                Onboarding.Step(section: .overview, spot: ["simple.whitelist"], title: "Белые списки",
+                                lines: [WhitelistCard.helpText + "."]),
+                Onboarding.Step(section: .overview, spot: ["simple.vpn"], extra: s.noServers ? [] : ["simple.add"], title: "VPN",
+                                lines: ["«Добавить»: ссылка на подписку, ссылка на сервер или прокси.",
+                                        "Нажмите на сервер, и весь трафик пойдёт через него. «…» в строке проверит, переименует или удалит его.",
+                                        "«Группа» сама выбирает лучший рабочий сервер. Значок справа в её строке открывает список серверов группы.",
+                                        "Нужно больше контроля над приложениями и сайтами — включите продвинутый режим в настройках."]),
+            ]
         case .settings: return [
             Onboarding.Step(section: .system, spot: ["settings.language", "settings.mode"], title: "Язык и режим",
                             lines: ["Русский, английский или китайский — интерфейс переключается сразу.",
@@ -60,33 +71,23 @@ final class SimpleTourCenter: ObservableObject {
     var current: Onboarding.Step? { steps.indices.contains(index) ? steps[index] : nil }
 
     func start(_ scope: SimpleTour.Scope) {
-        guard let model else { return }
+        guard model != nil else { return }
         ticket += 1
         let mine = ticket
-        steps = SimpleTour.steps(scope)
+        steps = SimpleTour.steps(scope, TourSetup(model))
         index = -1
         self.scope = scope
         TourAnchors.shared.live = true
         installKeys()
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            var switched = false
-            if let page = self.steps.first?.section, model.section != page {
-                model.section = page
-                switched = true
-                // The screen slides in with a ~0.45 s spring: read nothing of it before that is over.
-                try? await Task.sleep(for: .milliseconds(480))
-            }
-            guard mine == self.ticket else { return }
-            await self.go(from: -1, dir: +1, ticket: mine, timeout: switched ? 1.6 : 1.0)
-        }
+        Task { @MainActor [weak self] in await self?.go(from: -1, dir: +1, ticket: mine) }
     }
 
     func next() { isLast ? finish() : move(+1) }
     func back() { move(-1) }
 
+    /// The dots: a step of the screen on show.
     func jump(to i: Int) {
-        guard steps.indices.contains(i), i != index, available(steps[i]) else { return }
+        guard steps.indices.contains(i), i != index, steps[i].section == current?.section, available(steps[i]) else { return }
         ticket += 1
         index = i
     }
@@ -102,7 +103,10 @@ final class SimpleTourCenter: ObservableObject {
         TourAnchors.shared.live = false
     }
 
-    func available(_ step: Onboarding.Step) -> Bool { TourAnchors.shared.spot(step, overlay: overlay) != nil }
+    /// Lit on the screen on show; a step of another screen counts as there (its screen opens first).
+    func available(_ step: Onboarding.Step) -> Bool {
+        step.section != current?.section || TourAnchors.shared.spot(step, overlay: overlay) != nil
+    }
 
     var isLast: Bool {
         guard index >= 0 else { return false }
@@ -114,25 +118,40 @@ final class SimpleTourCenter: ObservableObject {
         return steps.indices.contains { $0 < index && available(steps[$0]) }
     }
 
-    var shownSteps: [Int] { steps.indices.filter { $0 == index || available(steps[$0]) } }
+    /// The dots: the steps of the screen on show that can be lit.
+    var shownSteps: [Int] {
+        steps.indices.filter { steps[$0].section == current?.section && ($0 == index || available(steps[$0])) }
+    }
 
     private func move(_ dir: Int) {
         guard scope != nil else { return }
         ticket += 1
         let mine = ticket
         let from = index
-        Task { @MainActor [weak self] in await self?.go(from: from, dir: dir, ticket: mine, timeout: 0.35) }
+        Task { @MainActor [weak self] in await self?.go(from: from, dir: dir, ticket: mine) }
     }
 
-    private func go(from: Int, dir: Int, ticket mine: Int, timeout: Double) async {
+    /// The next step in `dir` that can be lit: opens its screen first, skips steps whose controls are not there.
+    private func go(from: Int, dir: Int, ticket mine: Int) async {
         var i = from + dir
         while steps.indices.contains(i) {
-            if await settle(steps[i], timeout: timeout, ticket: mine) { index = i; return }
+            let step = steps[i]
+            var switched = false
+            if let page = step.section, let model, model.section != page {
+                model.section = page
+                switched = true
+                // The screen slides in with a ~0.45 s spring: read nothing of it before that is over.
+                try? await Task.sleep(for: .milliseconds(480))
+                guard mine == ticket else { return }
+            }
+            if await settle(step, timeout: switched ? 1.6 : (from < 0 ? 1.0 : 0.35), ticket: mine) { index = i; return }
             guard mine == ticket else { return }
             i += dir
         }
         guard mine == ticket else { return }
         if dir > 0 && from < 0 { finish(completed: false) } else if dir > 0 { finish() }
+        // Nothing earlier could be lit: back to the current step's screen.
+        else if let page = current?.section, let model, model.section != page { model.section = page }
     }
 
     /// True once the step's spot is on screen and has stopped moving.
@@ -187,8 +206,11 @@ struct SimpleTourOverlay: View {
     @AppStorage(SimpleTour.doneKey) private var done = false
     @Environment(\.lanesSplashVisible) private var splashVisible
     @ObservedObject private var center = SimpleTourCenter.shared
+    @State private var appeared = Date()
 
     var body: some View {
+        // The dim and the card come in together, once the first step is found; until then the window only stops clicks.
+        let visible = center.scope != nil && center.index >= 0
         ZStack {
             // Always laid out, so the tour knows the window's frame before its first step.
             GeometryReader { g in
@@ -197,19 +219,20 @@ struct SimpleTourOverlay: View {
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
-            if center.scope != nil {
+            if visible {
                 SimpleTourView()
                     .transition(.opacity)
+            } else if center.scope != nil {
+                Color.clear.contentShape(Rectangle()).onTapGesture {}.ignoresSafeArea()
             }
         }
-        .animation(.easeInOut(duration: 0.3), value: center.scope != nil)
-        .onAppear { center.model = model }
+        .animation(.easeInOut(duration: 0.3), value: visible)
+        .onAppear { center.model = model; appeared = Date() }
         .onChange(of: !done && !splashVisible, initial: true) { _, due in
             center.model = model
             guard due else { return }
             // After the chooser's fade, once «Главная» is laid out.
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(650))
+            TourTiming.afterSettle(since: appeared) {
                 if !UserDefaults.standard.bool(forKey: SimpleTour.doneKey), center.scope == nil { center.start(.hub) }
             }
         }
@@ -370,9 +393,13 @@ private struct SimpleTourView: View {
 
     private func header(measuring: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
+            // The screen of the step on show; the setup steps say «Перед началом».
+            let step = center.steps.indices.contains(shown) ? center.steps[shown] : center.current
+            let settings = step?.section == .system
             HStack(spacing: 6) {
-                Image(systemName: center.scope == .settings ? "gearshape" : "house").font(.system(size: 11, weight: .semibold))
-                Text(SimpleTabBar.title(center.scope == .settings ? .system : .overview).uppercased()).font(Theme.ui(10, .bold)).tracking(1.1)
+                Image(systemName: step?.setup == true ? "flag" : settings ? "gearshape" : "house").font(.system(size: 11, weight: .semibold))
+                Text((step?.setup == true ? L("Перед началом") : SimpleTabBar.title(settings ? .system : .overview)).uppercased())
+                    .font(Theme.ui(10, .bold)).tracking(1.1)
             }
             .foregroundStyle(Theme.accent)
             .lineLimit(1)
@@ -432,20 +459,12 @@ private struct SimpleTourView: View {
 
     private var dots: some View {
         let list = center.shownSteps
-        let pos = (list.firstIndex(of: center.index) ?? 0) + 1
         return HStack(spacing: 6) {
-            ForEach(list, id: \.self) { i in
-                Capsule()
-                    .fill(i == center.index ? Theme.accent : Theme.lineStrong)
-                    .frame(width: i == center.index ? 16 : 6, height: 6)
-                    .shadow(color: i == center.index ? Theme.accent.opacity(0.6) : .clear, radius: 4)
-                    .contentShape(Rectangle().inset(by: -4))
-                    .onTapGesture { center.jump(to: i) }
+            ForEach(Array(list.enumerated()), id: \.element) { n, i in
+                TourDot(current: i == center.index, number: n + 1, count: list.count) { center.jump(to: i) }
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: center.index)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(list.isEmpty ? "" : L("Шаг \(pos) из \(list.count)"))
     }
 
     /// Hidden copies of every step's card at the card's width; their heights size the visible card (no clipped text).

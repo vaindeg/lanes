@@ -4,8 +4,8 @@ import Foundation
 extension L10nTable {
     static let menuPairs: [(String, String)] = [
         ("Трафик через серверы за 5 минут", "Traffic through servers, last 5 minutes"),
-        ("Проверяю…", "Refreshing…"),
-        ("Проверить связь со всеми серверами", "Refresh the connection to every server"),
+        ("Проверяю…", "Checking…"),
+        ("Проверить связь со всеми серверами", "Check the connection to every server"),
         ("Основной маршрут", "Main route"),
         ("основной", "main"),
         ("Заставка", "Intro"),

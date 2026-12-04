@@ -428,9 +428,10 @@ enum SplashStyle: Int, CaseIterable {
 struct SplashView: View {
     var isReady: Bool
     var onDone: () -> Void
-    static let minDuration = 2.6
+    // Short when the app is ready at once: long enough for the mark to come alive and the name to show.
+    static let minDuration = 1.5
     static let maxDuration = 4.5
-    static let fadeOut = 0.9
+    static let fadeOut = 0.6
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var style: SplashStyle = .current
@@ -484,7 +485,7 @@ struct SplashView: View {
         .onAppear {
             start = Date()
             withAnimation(.easeOut(duration: 0.8)) { appeared = true }
-            withAnimation(.easeOut(duration: 0.9).delay(reduceMotion ? 0.1 : (style == .assemble ? 1.3 : 0.95))) { wordmark = true }
+            withAnimation(.easeOut(duration: 0.6).delay(reduceMotion ? 0.1 : (style == .assemble ? 0.8 : 0.45))) { wordmark = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.minDuration) { minPassed = true; check() }
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxDuration) { finish() }
         }

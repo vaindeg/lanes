@@ -43,9 +43,16 @@ struct RootView: View {
     /// The screen on show. Follows `model.section` with a slide, the way the tabs are ordered.
     @State private var shown: Section?
     /// Screens built so far. They stay alive once built (hidden off to the side), so switching tabs only slides
-    /// ready views instead of building a whole screen mid-animation. All tabs are prebuilt under the splash.
-    @State private var built: Set<Section> = []
+    /// ready views instead of building a whole screen mid-animation. All tabs are prebuilt under the splash, and under
+    /// the mode chooser the screens of both modes, so the chosen one is ready when the chooser fades out.
+    @State private var built: Set<Slot> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// A built screen. «Главная» of the simple mode and «Обзор» of the advanced one share `.overview`.
+    struct Slot: Hashable {
+        var section: Section
+        var simple = false
+    }
 
     private static func order(_ s: Section) -> Int {
         switch s {
@@ -61,59 +68,46 @@ struct RootView: View {
     /// Tabs of a mode: the simple mode has only its hub («Главная») and Settings.
     static func tabs(_ mode: AppMode?) -> [Section] { mode == .simple ? SimpleTabBar.tabs : Section.tabs }
 
+    /// The screens a mode shows; with no mode yet (the chooser is up), those of both modes.
+    private static func slots(_ mode: AppMode?) -> [Slot] {
+        switch mode {
+        case .simple: return SimpleTabBar.tabs.map { Slot(section: $0, simple: $0 == .overview) }
+        case .advanced: return Section.tabs.map { Slot(section: $0) }
+        case nil: return slots(.advanced) + [Slot(section: .overview, simple: true)]
+        }
+    }
+
+    private static func slot(_ s: Section, _ mode: AppMode?) -> Slot { Slot(section: s, simple: mode == .simple && s == .overview) }
+
     var body: some View {
         let mode = model.appMode
-        let current = shown ?? model.section
-        let tabs = Self.tabs(mode)
         VStack(spacing: 0) {
             TopBar().zIndex(1)
             if mode == nil, model.legacy != nil {
                 // First run after an earlier Lanes: bring its settings over (or not) before the mode is picked.
                 LegacyImportView()
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
-            } else if mode == nil {
-                // First run: the mode is picked before anything else (the splash covers this until it is done).
-                ModeChooser { choose($0) }
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else {
                 ZStack {
-                    ForEach(built.union([current]).filter { tabs.contains($0) || $0 == .log }.sorted { Self.order($0) < Self.order($1) }, id: \.self) { s in
-                        let on = s == current
-                        screen(s, mode: mode)
-                            // A little air above the screens that have no card frame of their own.
-                            .padding(.top, s == .overview ? 0 : 10)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .offset(x: on || reduceMotion ? 0 : (Self.order(s) < Self.order(current) ? -140 : 140))
-                            .opacity(on ? 1 : 0)
-                            .allowsHitTesting(on)
-                            .accessibilityHidden(!on)
-                            .environment(\.screenActive, on)
-                            .zIndex(on ? 1 : 0)
+                    // Under the chooser the screens are laid out but unseen; picking a mode fades them in.
+                    VStack(spacing: 0) {
+                        screens(mode: mode)
+                        Group {
+                            if mode == .simple { SimpleTabBar() } else { TabBar() }
+                        }
+                        .zIndex(1)
+                    }
+                    .opacity(mode == nil ? 0 : 1)
+                    .allowsHitTesting(mode != nil)
+                    .accessibilityHidden(mode == nil)
+                    if mode == nil {
+                        // First run: the mode is picked before anything else (the splash covers this until it is done).
+                        ModeChooser { choose($0) }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(Theme.bg)
+                            .transition(.opacity.combined(with: .scale(scale: 0.98)))
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(Theme.gap)
-                .clipped()   // the overview's ambient glow and the sliding screens stay inside the content area
-                .onChange(of: model.section) { _, new in
-                    built.insert(new)
-                    withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.45, dampingFraction: 0.92)) { shown = new }
-                }
-                .onChange(of: model.appMode) { _, m in
-                    // A screen the other mode does not have: back to its first tab.
-                    if !Self.tabs(m).contains(model.section) && model.section != .log { model.section = .overview }
-                    Task { await prebuild(Self.tabs(m)) }
-                }
-                .task {
-                    built.insert(model.section)
-                    // Build the other tabs right away, behind the splash, one per frame or so.
-                    await prebuild(Self.tabs(model.appMode))
-                }
-                .transition(.opacity)
-                Group {
-                    if mode == .simple { SimpleTabBar() } else { TabBar() }
-                }
-                .zIndex(1)
-                .transition(.opacity)
             }
         }
         .background(Theme.bg)
@@ -138,22 +132,64 @@ struct RootView: View {
         .lanesSplash(isReady: model.helperStatus != nil || !model.helperInstalled)
     }
 
-    private func prebuild(_ tabs: [Section]) async {
-        for tab in tabs where !built.contains(tab) {
-            try? await Task.sleep(for: .milliseconds(120))
-            built.insert(tab)
+    private func screens(mode: AppMode?) -> some View {
+        let current = shown ?? model.section
+        let wanted = Self.slots(mode)
+        let list = built.union([Self.slot(current, mode)]).filter { wanted.contains($0) || $0.section == .log }
+            .sorted { Self.order($0.section) < Self.order($1.section) || (Self.order($0.section) == Self.order($1.section) && !$0.simple) }
+        return ZStack {
+            ForEach(list, id: \.self) { s in
+                let on = mode != nil && s == Self.slot(current, mode)
+                screen(s)
+                    // A little air above the screens that have no card frame of their own.
+                    .padding(.top, s.section == .overview ? 0 : 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    // Under the chooser nothing is aside: the chosen screen fades in where it stands.
+                    .offset(x: on || reduceMotion || mode == nil ? 0 : (Self.order(s.section) < Self.order(current) ? -140 : 140))
+                    .opacity(on ? 1 : 0)
+                    .allowsHitTesting(on)
+                    .accessibilityHidden(!on)
+                    .environment(\.screenActive, on)
+                    .zIndex(on ? 1 : 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(Theme.gap)
+        .clipped()   // the overview's ambient glow and the sliding screens stay inside the content area
+        // Errors float over the top of the screen, so nothing below moves when one comes or goes.
+        .overlay(alignment: .top) { ErrorBanner().padding(.horizontal, Theme.gap).padding(.top, 8) }
+        .onChange(of: model.section) { _, new in
+            built.insert(Self.slot(new, model.appMode))
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.45, dampingFraction: 0.92)) { shown = new }
+        }
+        .onChange(of: model.appMode) { _, m in
+            // A screen the other mode does not have: back to its first tab.
+            if !Self.tabs(m).contains(model.section) && model.section != .log { model.section = .overview }
+            Task { await prebuild(Self.slots(m)) }
+        }
+        .task {
+            built.insert(Self.slot(model.section, model.appMode))
+            // Build the other screens right away, behind the splash or the chooser, one per frame or so.
+            await prebuild(Self.slots(model.appMode))
         }
     }
 
-    /// The chooser fades out and the chosen mode's screens fade in; its tour starts by itself.
+    private func prebuild(_ slots: [Slot]) async {
+        for s in slots where !built.contains(s) {
+            try? await Task.sleep(for: .milliseconds(120))
+            built.insert(s)
+        }
+    }
+
+    /// The chooser fades out and the chosen mode's screens, built under it, fade in; its tour starts by itself.
     private func choose(_ mode: AppMode) {
         model.section = .overview
         withAnimation(.smooth(duration: 0.5)) { _ = model.setAppMode(mode) }
     }
 
-    @ViewBuilder private func screen(_ s: Section, mode: AppMode?) -> some View {
-        switch s {
-        case .overview: if mode == .simple { SimpleView() } else { OverviewView() }
+    @ViewBuilder private func screen(_ s: Slot) -> some View {
+        switch s.section {
+        case .overview: if s.simple { SimpleView() } else { OverviewView() }
         case .apps: AppsView()
         case .sites: SitesView()
         case .exits: ExitsView()
@@ -403,7 +439,7 @@ struct TabBarAlert: View {
 
 /// Compact kill switch for the menu bar popover: a label and a switch, details in the tooltip.
 struct KillSwitchToggle: View {
-    static let helpText = "Закрывает интернет, когда движок выключен. Пока движок включён, мимо него ничего не уходит и без этого переключателя."
+    static let helpText = "Закрывает интернет, пока VPN выключен. Пока VPN включён, мимо него ничего не уходит и без этого переключателя."
     @Environment(AppModel.self) var model
 
     var body: some View {
@@ -411,16 +447,16 @@ struct KillSwitchToggle: View {
         HStack(spacing: 8) {
             Image(systemName: on ? "lock.shield.fill" : "lock.shield")
                 .font(.system(size: 12)).foregroundStyle(on ? Theme.accent : Theme.text2)
-            Text("KILL SWITCH").font(Theme.ui(10, .bold)).tracking(0.8)
+            Text(L("Kill switch").uppercased()).font(Theme.ui(10, .bold)).tracking(0.8).lineLimit(1).fixedSize()
             Spacer()
-            Toggle("Kill switch", isOn: Binding(get: { on }, set: { model.setKillSwitch($0, from: .menuBar) }))
+            Toggle(L("Kill switch"), isOn: Binding(get: { on }, set: { model.setKillSwitch($0, from: .menuBar) }))
                 .labelsHidden()
                 .toggleStyle(.switch).tint(Theme.accent).controlSize(.mini)
                 .disabled(!model.helperInstalled)
         }
         .help(L(Self.helpText))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Kill switch")
+        .accessibilityLabel(L("Kill switch"))
         .accessibilityValue(L(on ? "включён" : "выключен"))
     }
 }
@@ -536,18 +572,16 @@ struct MenuBarView: View {
             Spacer()
             Button {
                 model.trace("нажато «Проверить» в меню")
-                model.checkAll()
-                checking = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { checking = false }
+                checkAll()
             } label: {
-                // The same green «Обновить» as on the dashboard's servers card.
+                // The same green «Проверить» as on the dashboard's servers card.
                 HStack(spacing: 5) {
                     if checking {
                         ProgressView().controlSize(.mini).tint(Theme.accent).frame(width: 11, height: 11)
                     } else {
                         Image(systemName: "arrow.clockwise").font(.system(size: 9, weight: .bold))
                     }
-                    Text(L("Обновить").uppercased()).font(Theme.ui(9, .semibold)).tracking(1).lineLimit(1)
+                    Text(L("Проверить").uppercased()).font(Theme.ui(9, .semibold)).tracking(1).lineLimit(1)
                 }
                 .foregroundStyle(checking ? Theme.text2 : Theme.accent)
                 .padding(.horizontal, 8).frame(height: 22)
@@ -559,6 +593,23 @@ struct MenuBarView: View {
             .buttonStyle(.plain)
             .disabled(checking || !model.engineRunning)
             .help(L("Проверить связь со всеми серверами"))
+            .accessibilityValue(checking ? L("идёт проверка") : "")
+        }
+    }
+
+    /// Busy until every check has answered (the model spreads them 0.3 s apart), as on the dashboard.
+    private func checkAll() {
+        checking = true
+        model.checkAll()
+        let spread = Double(menuExits.count) * 0.3 + 0.6
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(spread))
+            var waited = 0.0
+            while !model.checking.isEmpty && waited < 30 {
+                try? await Task.sleep(for: .milliseconds(250))
+                waited += 0.25
+            }
+            checking = false
         }
     }
 
@@ -578,9 +629,37 @@ struct MenuBarView: View {
     }
 
     private func exitRow(_ e: ExitProfile) -> some View {
-        let h = model.health[e.id]
+        MenuExitRow(exit: e)
+    }
+}
+
+/// A server in the menu bar list. In the simple mode the others are buttons: a click sends all traffic through them.
+private struct MenuExitRow: View {
+    @Environment(AppModel.self) var model
+    var exit: ExitProfile
+    @State private var hover = false
+
+    var body: some View {
+        let e = exit
         let main = model.effectiveDefaultTarget == .exit(e.id)
-        let pickable = model.isSimple && !main
+        if model.isSimple && !main {
+            Button {
+                model.setSimpleTarget(e.id == SimpleMode.groupID ? .group : .exit(e.id))
+            } label: {
+                row(main: false)
+            }
+            .buttonStyle(.plain)
+            .onHover { hover = $0 }
+            .animation(.easeOut(duration: 0.15), value: hover)
+            .accessibilityHint(L("Весь трафик пойдёт через этот сервер"))
+        } else {
+            row(main: main)
+        }
+    }
+
+    private func row(main: Bool) -> some View {
+        let e = exit
+        let h = model.health[e.id]
         return HStack(spacing: 8) {
             ExitChip(exit: e, size: 22)
             Text(e.shownName).font(Theme.ui(12, main ? .semibold : .medium)).lineLimit(1)
@@ -589,7 +668,7 @@ struct MenuBarView: View {
             }
             Spacer(minLength: 6)
             Text(L(h?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—"))
-                .font(Theme.mono(10)).monospacedDigit().foregroundStyle(Theme.text2).fixedSize()
+                .font(Theme.display(11)).monospacedDigit().foregroundStyle(Theme.text2).fixedSize()
             StatusDot(tone: h?.tone ?? .neutral)
         }
         .padding(.horizontal, 6).frame(height: 30)
@@ -597,13 +676,11 @@ struct MenuBarView: View {
             if main {
                 RoundedRectangle(cornerRadius: 7).fill(Theme.accent.opacity(0.08))
                 RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1)
+            } else if hover {
+                RoundedRectangle(cornerRadius: 7).fill(Theme.field)
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture {
-            guard pickable else { return }
-            model.setSimpleTarget(e.id == SimpleMode.groupID ? .group : .exit(e.id))
-        }
         .help([h?.ip, h.map { L($0.label) }].compactMap { $0 }.joined(separator: " · "))
     }
 }

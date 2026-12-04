@@ -9,6 +9,9 @@ struct AppsView: View {
     @State private var ascending = true
     /// Measured width of the «Остальные приложения» label: the default-route picker under it is exactly as wide.
     @State private var defaultLabelWidth: CGFloat = 150
+    /// App speeds the traffic order was taken from, at the last click on a sort: rows don't jump with every poll.
+    @State private var sortRates: [String: Double] = [:]
+    @State private var scanning = false
 
     enum SortKey { case name, status, traffic }
 
@@ -47,8 +50,14 @@ struct AppsView: View {
                 }
                 .tourAnchor("apps.show")
                 Spacer(minLength: Theme.gap)
-                Button(L("Обновить список")) { model.catalog = AppCatalog.scan() }
+                Button(action: rescan) {
+                    HStack(spacing: 6) {
+                        if scanning { ProgressView().controlSize(.mini) }
+                        Text(L("Обновить список")).lineLimit(1).fixedSize()
+                    }
+                }
                     .buttonStyle(OutlineButtonStyle())
+                    .disabled(scanning)
                     .help(L("Заново найти программы в /Applications, например только что установленные"))
                     .tourAnchor("apps.rescan", onEdge: true)
                 VStack(alignment: .leading, spacing: 5) {
@@ -64,6 +73,7 @@ struct AppsView: View {
                     // The field is 28 pt high: sit it on the 30 pt row's bottom, level with the button's bottom edge.
                     TargetMenu(current: model.plan.defaultTarget, style: .field, width: defaultLabelWidth) { if let t = $0 { model.setDefault(t) } }
                         .frame(height: 30, alignment: .bottom)
+                        .help(L("Куда идут программы без своего правила. Надёжнее всего: весь трафик через сервер, нужное — напрямую."))
                 }
                 .tourAnchor("apps.default")
                 TourHelpButton(page: .apps).frame(height: 30)
@@ -97,7 +107,11 @@ struct AppsView: View {
                                         }
                                 }
                             }
-                            if items.isEmpty { EmptyHint(text: "Ничего не найдено").padding(14) }
+                            if items.isEmpty {
+                                EmptyHint(text: filter == 1 && model.plan.apps.isEmpty && query.isEmpty
+                                          ? "Правил пока нет. Надёжнее всего: весь трафик через сервер, нужное — напрямую."
+                                          : "Ничего не найдено").padding(14)
+                            }
                         }
                     }
                 }
@@ -105,6 +119,18 @@ struct AppsView: View {
             }
         }
         .tourAnchor("page.apps")
+        .onAppear { sortRates = model.appRates }
+    }
+
+    /// Reads the app folders off the main thread; the button spins meanwhile.
+    private func rescan() {
+        scanning = true
+        Task {
+            let apps = await Task.detached(priority: .userInitiated) { AppCatalog.scan() }.value
+            WebKitCheck.shared.forget()
+            model.catalog = apps
+            scanning = false
+        }
     }
 
     // MARK: Data
@@ -137,6 +163,7 @@ struct AppsView: View {
     }
 
     private func rate(_ item: Item) -> Double { model.appRates[item.path] ?? 0 }
+    private func sortRate(_ item: Item) -> Double { sortRates[item.path] ?? 0 }
 
     private func sorted(_ items: [Item]) -> [Item] {
         let byName = { (a: Item, b: Item) -> Bool in a.name.localizedStandardCompare(b.name) == .orderedAscending }
@@ -152,7 +179,7 @@ struct AppsView: View {
             }
         case .traffic:
             return items.sorted { a, b in
-                let ra = rate(a), rb = rate(b)
+                let ra = sortRate(a), rb = sortRate(b)
                 if ra != rb { return ascending ? ra < rb : ra > rb }
                 return byName(a, b)
             }
@@ -160,11 +187,23 @@ struct AppsView: View {
     }
 
     private func pick(_ key: SortKey) {
+        sortRates = model.appRates
         if sort == key { ascending.toggle() } else {
             sort = key
             // Traffic starts with the busiest, names and statuses from the top.
             ascending = key != .traffic
         }
+    }
+
+    // MARK: WebKit
+
+    static let webKitShort = "Страницы грузит macOS, часть трафика мимо правила"
+    static let webKitLong = "Приложение показывает веб-страницы через WebKit, как Safari. Их загружает системный процесс macOS, и правило для самого приложения его не ловит: этот трафик пойдёт по маршруту «Остальные приложения». Надёжнее всего: весь трафик через сервер, нужное — напрямую."
+
+    /// Sent to a server or blocked while the rest go elsewhere: its web pages would still take the default route.
+    private func webKitWarning(_ item: Item) -> Bool {
+        guard item.reason == nil, item.app != nil, let t = item.current, t != model.plan.defaultTarget, t != .direct else { return false }
+        return WebKitCheck.shared.linksWebKit(item.path) == true
     }
 
     // MARK: Views
@@ -193,13 +232,15 @@ struct AppsView: View {
             AppIcon(path: item.path, size: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).font(Theme.ui(12, .semibold)).lineLimit(1).truncationMode(.tail)
-                Text(item.reason.map(L) ?? L(item.sub))
-                    .font(item.reason == nil ? Theme.mono(10) : Theme.ui(10))
-                    .foregroundStyle(item.reason == nil ? Theme.text2 : Theme.warning)
+                // The bundle id in mono; «not found», Safari's reason and the WebKit warning are words.
+                let webKit = webKitWarning(item)
+                Text(item.reason.map(L) ?? (webKit ? L(Self.webKitShort) : L(item.sub)))
+                    .font(item.app != nil && item.reason == nil && !webKit ? Theme.mono(10) : Theme.ui(10))
+                    .foregroundStyle(item.reason == nil && !webKit ? Theme.text2 : Theme.warning)
                     .lineLimit(1).truncationMode(.tail)
             }
             .frame(maxWidth: nameMax.map { $0 - 34 } ?? .infinity, alignment: .leading)
-            .help(item.name + "\n" + (item.reason.map(L) ?? L(item.sub)))
+            .help(item.name + "\n" + (item.reason.map(L) ?? (webKitWarning(item) ? L(Self.webKitLong) : L(item.sub))))
             Group {
                 if item.reason == nil {
                     TargetMenu(current: item.current, allowUnset: true, unsetLabel: "По умолчанию", maxLabelWidth: 118, style: .inline) { target in

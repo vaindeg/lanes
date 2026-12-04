@@ -38,6 +38,40 @@ extension AppModel {
     }
 }
 
+// MARK: - Certificate check
+
+extension ExitProfile {
+    /// The link turns the server certificate check off (allowInsecure / insecure=1): whoever sits on the way can pose as the server.
+    var skipsCertCheck: Bool { link?.allowInsecure == true || server?.allowInsecure == true }
+}
+
+extension AppModel {
+    /// The exit, or for an auto group any of its servers, skips the certificate check.
+    func skipsCertCheck(_ e: ExitProfile) -> Bool {
+        e.skipsCertCheck || (e.group ?? []).contains { plan.exit($0)?.skipsCertCheck == true }
+    }
+}
+
+/// The warning on a server card or row whose certificate is not checked; the full text is in the tooltip.
+struct InsecureCertNote: View {
+    var compact = false
+    static let text = "Проверка сертификата выключена: провайдер или сеть могут подменить сервер"
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: "exclamationmark.shield").font(.system(size: compact ? 9 : 10, weight: .semibold))
+            // The card says it short and whole; the tooltip explains who can pose as the server.
+            Text(L(compact ? "Сертификат не проверяется" : "Сертификат не проверяется: сервер могут подменить"))
+                .font(Theme.ui(compact ? 10 : 10.5, .medium))
+                .lineLimit(compact ? 1 : nil)
+                .fixedSize(horizontal: false, vertical: !compact)
+        }
+        .foregroundStyle(Theme.warning)
+        .help(L(Self.text))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(L(Self.text))
+    }
+}
 
 // MARK: - Section glyphs
 
