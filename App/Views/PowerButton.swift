@@ -6,7 +6,7 @@ import SwiftUI
 /// Attached to the always-present menu bar label (and the overview), so it tracks changes made anywhere.
 struct ProtectionClock: ViewModifier {
     static let key = "protectionSince"
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @AppStorage(ProtectionClock.key) private var since: Double = 0
 
     func body(content: Content) -> some View {
@@ -32,10 +32,12 @@ extension View {
 /// The hero of «Обзор»: status line, big round power button with a running timer, one line of context.
 /// `compact` is the menu bar version: a small button with status and timer beside it.
 struct PowerHero: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @AppStorage(ProtectionClock.key) private var since: Double = 0
     @State private var toggledAt: Date?
     var size: CGFloat = 164
+    /// Text and spacing of the full layout grow with this (the overview fits the hero to its card); `size` is the button.
+    var scale: CGFloat = 1
     var compact = false
 
     private enum Phase { case on, connecting, disconnecting, off, closed, failed, noHelper }
@@ -49,7 +51,7 @@ struct PowerHero: View {
         case .noHelper: return .noHelper
         case .failed:
             // Right after switching on the engine needs a few seconds before it answers.
-            if model.desired.engine, since == 0, let t = toggledAt, Date().timeIntervalSince(t) < 15 { return .connecting }
+            if model.desired.engine, since == 0, let t = toggledAt, model.now.timeIntervalSince(t) < 15 { return .connecting }
             return .failed
         }
     }
@@ -64,7 +66,9 @@ struct PowerHero: View {
         }
     }
 
-    private var word: String {
+    private var word: String { L(wordRU) }
+
+    private var wordRU: String {
         switch phase {
         case .on: return "Подключено"
         case .connecting: return "Подключение…"
@@ -78,9 +82,9 @@ struct PowerHero: View {
 
     private var hint: String {
         switch phase {
-        case .connecting: return "Служба запускает движок и применяет правила"
-        case .disconnecting: return "Служба останавливает движок"
-        default: return model.protection.hint
+        case .connecting: return L("Служба запускает движок и применяет правила")
+        case .disconnecting: return L("Служба останавливает движок")
+        default: return L(model.protection.hint)
         }
     }
 
@@ -96,12 +100,12 @@ struct PowerHero: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(word.uppercased()).font(Theme.display(18, .medium)).tracking(1).foregroundStyle(color)
                     .shadow(color: phase == .on ? color.opacity(0.5) : .clear, radius: 6)
-                    .accessibilityLabel("Статус: \(word.lowercased())")
+                    .accessibilityLabel(L("Статус") + ": " + word.lowercased())
                 TimerText(since: timerSince, active: phase == .on)
                 if phase == .failed || phase == .closed || phase == .noHelper {
                     Text(hint).font(Theme.ui(10)).foregroundStyle(phase == .noHelper ? Theme.warning : color)
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                        .help(model.protection.hint)
+                        .help(L(model.protection.hint))
                 }
             }
             Spacer(minLength: 0)
@@ -111,26 +115,26 @@ struct PowerHero: View {
     private var powerButton: some View {
         Button {
             toggledAt = Date()
-            model.setEngine(!model.desired.engine)
+            model.setEngine(!model.desired.engine, from: compact ? .menuBar : .window)
         } label: {
             face
         }
         .buttonStyle(PowerPressStyle())
         .disabled(!model.helperInstalled)
-        .help(model.desired.engine ? "Выключить движок" : "Включить движок")
-        .accessibilityLabel(model.desired.engine ? "Выключить защиту" : "Включить защиту")
+        .help(L(model.desired.engine ? "Выключить движок" : "Включить движок"))
+        .accessibilityLabel(L(model.desired.engine ? "Выключить защиту" : "Включить защиту"))
         .accessibilityValue(phase == .on && since > 0 ? "\(word), \(Self.elapsed(Date().timeIntervalSince1970 - since))" : word)
     }
 
     private var fullBody: some View {
-        VStack(spacing: 18) {
-            HStack(spacing: 8) {
-                Text("СТАТУС:").font(Theme.display(18, .regular)).tracking(1).foregroundStyle(Theme.text2)
-                Text(word.uppercased()).font(Theme.display(18, .medium)).tracking(1).foregroundStyle(color)
+        VStack(spacing: 18 * scale) {
+            HStack(spacing: 8 * scale) {
+                Text(L("Статус").uppercased() + ":").font(Theme.display(18 * scale, .regular)).tracking(1).foregroundStyle(Theme.text2)
+                Text(word.uppercased()).font(Theme.display(18 * scale, .medium)).tracking(1).foregroundStyle(color)
                     .shadow(color: phase == .on ? color.opacity(0.5) : .clear, radius: 6)
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Статус: \(word.lowercased())")
+            .accessibilityLabel(L("Статус") + ": " + word.lowercased())
 
             powerButton
 
@@ -139,7 +143,7 @@ struct PowerHero: View {
                     // Only reasons are worth a line; "connected"/"off" speak for themselves.
                     if phase == .failed || phase == .closed {
                         Text(hint)
-                            .font(Theme.ui(11))
+                            .font(Theme.ui(11 * min(scale, 1.2)))
                             .foregroundStyle(color)
                             .multilineTextAlignment(.center).lineLimit(3)
                             .fixedSize(horizontal: false, vertical: true)
@@ -148,10 +152,10 @@ struct PowerHero: View {
                 } else {
                     Button { model.section = .system } label: {
                         HStack(spacing: 5) {
-                            Text("Установите службу на вкладке «Система»")
+                            Text(L("Установите службу в Настройках"))
                             Image(systemName: "arrow.right").font(.system(size: 9, weight: .bold))
                         }
-                        .font(Theme.ui(11, .semibold)).foregroundStyle(Theme.warning)
+                        .font(Theme.ui(11 * min(scale, 1.2), .semibold)).foregroundStyle(Theme.warning)
                     }
                     .buttonStyle(.plain)
                 }
@@ -192,9 +196,9 @@ struct PowerHero: View {
                     .font(.system(size: size * 0.27, weight: .medium))
                     .foregroundStyle(phase == .off || phase == .noHelper ? Theme.text2 : color)
                     .shadow(color: phase == .on ? color.opacity(0.7) : .clear, radius: 10)
-                if !compact { TimerText(since: timerSince, active: phase == .on) }
+                if !compact { TimerText(since: timerSince, active: phase == .on, size: 15 * scale) }
             }
-            .offset(y: compact ? 0 : size * 0.05)
+            // Icon and timer together sit exactly on the button's centre (owner: no downward nudge).
         }
         .frame(width: size * 1.25, height: size * 1.25)
         .contentShape(Circle())
@@ -210,6 +214,7 @@ struct PowerHero: View {
 private struct TimerText: View {
     var since: Double
     var active: Bool
+    var size: CGFloat = 15
     var body: some View {
         if since > 0 {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -220,7 +225,7 @@ private struct TimerText: View {
         }
     }
     private func text(_ s: String) -> some View {
-        Text(s).font(Theme.display(15, .regular)).monospacedDigit().tracking(1)
+        Text(s).font(Theme.display(size, .regular)).monospacedDigit().tracking(1)
             .foregroundStyle(active ? Theme.text : Theme.text2.opacity(0.6))
     }
 }
@@ -229,18 +234,81 @@ private struct TimerText: View {
 private struct GlowRing: View {
     var color: Color
     var diameter: CGFloat
-    @State private var breathe = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.screenActive) private var active
 
     var body: some View {
-        Circle().stroke(color, lineWidth: 3)
-            .frame(width: diameter, height: diameter)
-            .shadow(color: color.opacity(breathe ? 0.9 : 0.5), radius: breathe ? 14 : 8)
-            .scaleEffect(breathe ? 1.02 : 1)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { breathe = true }
-            }
+        ZStack {
+            BreathingGlow(color: NSColor(color), diameter: diameter, breathing: active && !reduceMotion)
+                .frame(width: diameter + BreathingGlow.margin * 2, height: diameter + BreathingGlow.margin * 2)
+                .allowsHitTesting(false)
+            Circle().stroke(color, lineWidth: 3).frame(width: diameter, height: diameter)
+        }
+        .frame(width: diameter, height: diameter)
+    }
+}
+
+/// The ring's soft glow, breathing in Core Animation. The same breathing done as a SwiftUI `repeatForever` redrew
+/// the whole window every frame (45–55 % CPU, and it kept going on the hidden dashboard); here the render server
+/// runs it and the app does nothing between frames. Stops while the screen is hidden.
+private struct BreathingGlow: NSViewRepresentable {
+    static let margin: CGFloat = 30
+    var color: NSColor
+    var diameter: CGFloat
+    var breathing: Bool
+
+    final class GlowView: NSView {
+        let ring = CAShapeLayer()
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            ring.fillColor = nil
+            ring.lineWidth = 3
+            ring.shadowOffset = .zero
+            ring.shadowRadius = 14
+            ring.shadowOpacity = 0.9
+            layer?.addSublayer(ring)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> GlowView { GlowView() }
+
+    func updateNSView(_ v: GlowView, context: Context) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let m = Self.margin
+        v.ring.frame = CGRect(x: 0, y: 0, width: diameter + m * 2, height: diameter + m * 2)
+        v.ring.path = CGPath(ellipseIn: CGRect(x: m, y: m, width: diameter, height: diameter), transform: nil)
+        v.ring.strokeColor = color.cgColor
+        v.ring.shadowColor = color.cgColor
+        CATransaction.commit()
+
+        let running = v.ring.animation(forKey: "breathe") != nil
+        if breathing && !running {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.5
+            fade.toValue = 1.0
+            let grow = CABasicAnimation(keyPath: "transform.scale")
+            grow.fromValue = 1.0
+            grow.toValue = 1.02
+            let group = CAAnimationGroup()
+            group.animations = [fade, grow]
+            group.duration = 2.6
+            group.autoreverses = true
+            group.repeatCount = .infinity
+            group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            v.ring.opacity = 0.75
+            v.ring.add(group, forKey: "breathe")
+        } else if !breathing && running {
+            v.ring.removeAnimation(forKey: "breathe")
+            v.ring.opacity = 0.75
+        } else if !breathing {
+            v.ring.opacity = 0.75
+        }
     }
 }
 
@@ -276,30 +344,35 @@ private struct PowerPressStyle: ButtonStyle {
 
 /// Mini card under the power button.
 struct KillSwitchCard: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
+    /// Follows the power button's scale on the overview, but grows only half as fast, so the row stays a row.
+    var scale: CGFloat = 1
+
+    static func width(scale: CGFloat) -> CGFloat { 300 * (1 + (scale - 1) * 0.5) }
 
     var body: some View {
         let on = model.desired.killSwitch
+        let k = 1 + (scale - 1) * 0.5
         HStack(spacing: 10) {
             Image(systemName: on ? "lock.shield.fill" : "lock.shield")
-                .font(.system(size: 14))
+                .font(.system(size: 14 * k))
                 .foregroundStyle(on ? Theme.accent : Theme.text2)
-                .frame(width: 18)
-            Text("KILL SWITCH").font(Theme.ui(11, .bold)).tracking(1.1)
+                .frame(width: 18 * k)
+            Text("KILL SWITCH").font(Theme.ui(11 * k, .bold)).tracking(1.1)
             Spacer()
-            Toggle("Kill switch", isOn: Binding(get: { on }, set: { model.setKillSwitch($0) }))
+            Toggle("Kill switch", isOn: Binding(get: { on }, set: { model.setKillSwitch($0, from: .window) }))
                 .labelsHidden()
                 .toggleStyle(.switch).tint(Theme.accent).controlSize(.small)
                 .disabled(!model.helperInstalled)
         }
-        .padding(.horizontal, 14).frame(height: 46)
-        .frame(width: 300)
+        .padding(.horizontal, 14 * k).frame(height: 46 * k)
+        .frame(width: Self.width(scale: scale))
         .background(Theme.bg.opacity(0.35), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
         .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(on ? Theme.accent.opacity(0.35) : Theme.line, lineWidth: 1))
-        .help(KillSwitchToggle.helpText)
+        .help(L(KillSwitchToggle.helpText))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Kill switch")
-        .accessibilityValue(on ? "включён" : "выключен")
+        .accessibilityValue(L(on ? "включён" : "выключен"))
     }
 }
 
@@ -307,20 +380,22 @@ struct KillSwitchCard: View {
 
 /// СЛУЖБА / ДВИЖОК / PF / ВЫХОДЫ: a bar and a label each.
 struct ComponentStrip: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
 
     /// Display name and tooltip per flag of `model.componentFlags` (keyed by the model's own name).
+    /// The captions are English in both languages; tooltips go through `L`.
     private static let names: [String: (String, String)] = [
         "Служба": ("SERVICE", "Служба Lanes с правами администратора"),
         "Движок": ("VPN", "Туннель sing-box"),
         "pf": ("KILL SWITCH", "Без туннеля в интернет не выйти"),
-        "Выходы": ("OUTPUTS", "Сколько выходов отвечает"),
+        "Серверы": ("SERVERS", "Сколько серверов отвечает"),
     ]
 
     var body: some View {
         HStack(spacing: 8) {
             ForEach(model.componentFlags, id: \.0) { flag in
-                let (label, help) = Self.names[flag.0] ?? (flag.0.uppercased(), flag.0)
+                let (label, helpRU) = Self.names[flag.0] ?? (flag.0.uppercased(), flag.0)
+                let help = L(helpRU)
                 VStack(alignment: .leading, spacing: 6) {
                     RoundedRectangle(cornerRadius: 1.5)
                         .fill(flag.1 ? Theme.accent : Theme.lineStrong)
@@ -335,7 +410,7 @@ struct ComponentStrip: View {
                 .contentShape(Rectangle())
                 .help(help)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(label): \(flag.1 ? "в порядке" : "не работает")")
+                .accessibilityLabel("\(label): " + L(flag.1 ? "в порядке" : "не работает"))
                 .accessibilityHint(help)
             }
         }

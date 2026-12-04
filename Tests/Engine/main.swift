@@ -73,6 +73,23 @@ check(SiteEntry.parse("10.0.0.0/8") == .cidr("10.0.0.0/8"), "cidr kept")
 check(SiteEntry.parse("2001:DB8::1") == .cidr("2001:db8::1/128"), "ipv6 → /128")
 check(SiteEntry.parse("10.0.0.0/33") == nil, "bad prefix rejected")
 check(SiteEntry.parse("youtube.com") == .domain("youtube.com"), "domain entry")
+
+// «Белые списки»: every entry is a plain domain the editor accepts, none is a whole zone, none repeats, none is
+// already covered by a shorter entry, and the group fits the helper's limit.
+do {
+    let all = RussianWhitelist.domains
+    let bad = all.filter { d in
+        guard case .success(.domain(let n)) = SiteEntry.check(d), DomainName.normalize(d) == n else { return true }
+        return DomainName.isPublicSuffix(n)
+    }
+    check(bad.isEmpty, "whitelist domains normalise and are not public suffixes \(bad)")
+    let norm = all.compactMap(DomainName.normalize)
+    check(Set(norm).count == norm.count, "whitelist has no duplicates after normalisation")
+    let covered = norm.filter { d in norm.contains { $0 != d && d.hasSuffix("." + $0) } }
+    check(covered.isEmpty, "whitelist has no entry covered by another \(covered)")
+    check(norm.contains("xn--c1aapkosapc.xn--p1ai"), "whitelist keeps госуслуги.рф as punycode")
+    check(all.count >= 100 && all.count <= HelperLimits.domainsPerSite, "whitelist size \(all.count) within the helper limit")
+}
 check(SingBoxConfig.processRegex("/Applications/Google Chrome.app") == "^/Applications/Google Chrome\\.app/", "process regex")
 check(SingBoxConfig.processRegex("/Applications/A (1)+[x].app/") == "^/Applications/A \\(1\\)\\+\\[x\\]\\.app/", "process regex escapes RE2 metas")
 
@@ -259,11 +276,11 @@ do {
 // MARK: Subscriptions
 do {
     let l1 = realityURI, l2 = "vless://\(uuid)@0.0.0.0:1?type=tcp&security=none#%D0%92%D0%BA%D0%BB%D1%8E%D1%87%D0%B8%D1%82%D0%B5%20HWID"
-    let b64 = Data("\(l1)\nvmess://abc#VM\n\(l2)\n".utf8).base64EncodedString()
+    let b64 = Data("\(l1)\ntuic://abc@203.0.113.9:443#TU\n\(l2)\n".utf8).base64EncodedString()
     let r = Subscription.parse(Data(b64.utf8))
     check(r.links.count == 1 && r.links[0].host == "203.0.113.10", "base64 subscription parsed")
     check(r.notices == ["Включите HWID"], "placeholder servers become notices")
-    check(r.skipped.count == 1 && r.skipped[0].contains("vmess"), "unsupported protocol reported")
+    check(r.skipped.count == 1 && r.skipped[0].contains("TUIC"), "unsupported protocol reported")
 
     let xray = """
     [{"remarks":"🇳🇱 Нидерланды","outbounds":[{"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"203.0.113.20","port":443,"users":[{"id":"\(uuid)","encryption":"none","flow":"xtls-rprx-vision"}]}]},
@@ -458,6 +475,302 @@ do {
     check(ok.upload == 10 && ok.total == 100 && ok.expire == Date(timeIntervalSince1970: 1_900_000_000), "normal usage header parsed")
     check(Subscription.usedBytes(upload: .max, download: .max) == .max && Subscription.usedBytes(upload: 1, download: nil) == 1, "used bytes saturate")
 }
+
+// MARK: Other protocols: Hysteria2, Trojan, Shadowsocks, VMess
+func b64url(_ s: String) -> String {
+    Data(s.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+}
+func srv(_ s: String) -> ServerLink? {
+    guard let l = try? ShareLink.parse(s), case .server(let x) = l else { return nil }
+    return x
+}
+func refuses(_ s: String, _ name: String, _ text: String) {
+    do { _ = try ShareLink.parse(s); check(false, name) }
+    catch { let m = (error as? LocalizedError)?.errorDescription ?? "\(error)"; check(text.isEmpty || m.contains(text), "\(name) (\(m))") }
+}
+let ss2022Key = "YWJjZGVmZ2hpamtsbW5vcA==" // 16 bytes, base64
+let hyURI = "hysteria2://p%40ss@203.0.113.40:443,20000-30000/?sni=hy.example.com&insecure=1&alpn=h3&obfs=salamander&obfs-password=ob1#HY%20Finland"
+let trWS = "trojan://tr-secret@203.0.113.50:443?security=tls&sni=t.example.com&type=ws&path=%2Fws&host=t.example.com&fp=chrome&alpn=h2,http/1.1#TR"
+let ssB64 = "ss://\(b64url("aes-256-gcm:ss-secret"))@203.0.113.60:8388#SS%20one"
+let ss2022 = "ss://2022-blake3-aes-128-gcm:\(ss2022Key.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)@203.0.113.61:8388#S2"
+let vmJSON: [String: Any] = ["v": "2", "ps": "VM", "add": "203.0.113.70", "port": "443", "id": uuid, "aid": "0", "scy": "auto",
+                             "net": "ws", "type": "none", "host": "v.example.com", "path": "/vm", "tls": "tls", "sni": "v.example.com"]
+let vmURI = "vmess://" + (try! JSONSerialization.data(withJSONObject: vmJSON)).base64EncodedString()
+let tuicURI = "tuic://\(uuid):tu%2Fpw@203.0.113.90:443?congestion_control=bbr&udp_relay_mode=native&alpn=h3&sni=tu.example.com&allow_insecure=1#TU"
+let anyURI = "anytls://any%40pw@203.0.113.93:443?sni=a.example.com&fp=chrome#AT"
+let hy1URI = "hysteria://203.0.113.92:443?protocol=udp&auth=h1auth&peer=h1.example.com&upmbps=30&downmbps=200&alpn=hysteria&obfs=xplus&obfsParam=ob#H1"
+let wgPriv = Data(repeating: 7, count: 32).base64EncodedString(), wgPub = Data(repeating: 9, count: 32).base64EncodedString()
+let wgURI = "wireguard://\(wgPriv.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)@203.0.113.94:51820?publickey=\(wgPub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)&presharedkey=\(wgPub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)&address=10.66.0.2%2F32,fd00::2&reserved=1,2,3&mtu=1380#WG"
+do {
+    if let h = srv(hyURI) {
+        check(h.kind == .hysteria2 && h.host == "203.0.113.40" && h.port == 443 && h.password == "p@ss", "hy2: host, port, auth")
+        check(h.serverPorts == ["20000:30000"], "hy2: port hopping range")
+        check(h.allowInsecure && h.sni == "hy.example.com" && h.alpn == ["h3"] && h.obfsPassword == "ob1", "hy2: insecure, sni, alpn, obfs")
+        check(h.name == "HY Finland" && h.protocolLine == "Hysteria2 · UDP", "hy2: name and protocol line")
+    } else { check(false, "hy2 parsed") }
+    if let h = srv("hy2://secret@hy.example.com:443?mport=443,5000-6000") {
+        check(h.serverPorts.contains("5000:6000") && h.port == 443, "hy2://, mport")
+    } else { check(false, "hy2:// with mport parsed") }
+    check(srv("hysteria2://secret@hy.example.com:443?auth=x")?.password == "secret", "hy2: userinfo wins over auth param")
+    check(srv("hysteria2://hy.example.com:443?auth=fromquery")?.password == "fromquery", "hy2: auth from query")
+    refuses("hysteria2://hy.example.com:443", "hy2 without password refused", "пароля")
+    refuses("hysteria2://pw@hy.example.com:443?obfs=salamander", "salamander without password refused", "obfs-password")
+    refuses("hysteria2://pw@hy.example.com:443?obfs=gecko&obfs-password=x", "unknown obfs refused", "salamander")
+    refuses("hysteria2://pw@hy.example.com:99999", "hy2 bad port refused", "")
+    refuses("hysteria2://pw@hy.example.com:443,30000-20000", "hy2 reversed range refused", "")
+
+    // Shadowsocks passwords with "/", "+", "=", "?" and "@" (2022 keys are base64; panels don't always percent-encode).
+    let rawKey = "+/+/+/+/+/+/+/+/+/+//g==", odd = "p?a/s@s"
+    if let x = srv("ss://2022-blake3-aes-128-gcm:\(rawKey)@203.0.113.62:8388#Raw") {
+        check(x.method == "2022-blake3-aes-128-gcm" && x.password == rawKey && x.host == "203.0.113.62" && x.port == 8388, "ss: unencoded 2022 key with / + =")
+    } else { check(false, "ss: unencoded 2022 key parsed") }
+    if let x = srv("ss://" + Data("aes-256-gcm:\(odd)@203.0.113.63:8388".utf8).base64EncodedString() + "#Legacy") {
+        check(x.password == odd && x.host == "203.0.113.63" && x.port == 8388, "ss: legacy base64 with ? / @ in password")
+    } else { check(false, "ss: legacy base64 with odd password parsed") }
+    if let x = srv("ss://" + Data("aes-256-gcm:\(odd)@203.0.113.64:8388".utf8).base64EncodedString() + "/?outline=1") {
+        check(x.password == odd && x.port == 8388, "ss: legacy base64 with a query after it")
+    } else { check(false, "ss: legacy base64 with query parsed") }
+    if let x = srv("ss://\(b64url("chacha20-ietf-poly1305:\(odd)"))@203.0.113.65:8388/?plugin=") {
+        check(x.password == odd && x.host == "203.0.113.65", "ss: SIP002 base64 user with odd password, empty plugin")
+    } else { check(false, "ss: SIP002 odd password parsed") }
+    refuses("ss://aes-256-gcm:pw@203.0.113.66:8388?plugin=kcptun", "ss: unknown plugin refused", "плагин")
+
+    if let t = srv(trWS) {
+        check(t.kind == .trojan && t.password == "tr-secret" && t.security == .tls && t.sni == "t.example.com", "trojan: tls fields")
+        check(t.transport == .ws(path: "/ws", host: "t.example.com", earlyData: nil) && t.fingerprint == "chrome" && t.alpn == ["h2", "http/1.1"], "trojan: ws, fp, alpn")
+        check(t.protocolLine == "Trojan · TLS · WS", "trojan: protocol line")
+    } else { check(false, "trojan ws parsed") }
+    if let t = srv("trojan://pw@203.0.113.51:443?security=reality&pbk=\(pbk)&sid=ab&sni=www.microsoft.com&type=grpc&serviceName=g") {
+        check(t.security == .reality && t.publicKey == pbk && t.shortID == "ab" && t.transport == .grpc(service: "g") && t.sni == "www.microsoft.com", "trojan: reality + grpc")
+    } else { check(false, "trojan reality parsed") }
+    check(srv("trojan://pw@t.example.com:443")?.security == .tls, "trojan: TLS by default")
+    check(srv("trojan://pw@t.example.com:443?allowInsecure=1")?.allowInsecure == true, "trojan: allowInsecure")
+    check(srv("trojan://pw@t.example.com:80?security=none&type=httpupgrade&path=%2Fu")?.protocolLine == "Trojan · HTTPUpgrade", "trojan: no TLS, httpupgrade")
+    refuses("trojan://t.example.com:443", "trojan without password refused", "пароля")
+    refuses("trojan://pw@t.example.com:443?type=xhttp", "trojan xhttp refused", "xhttp")
+
+    if let s = srv(ssB64) {
+        check(s.kind == .shadowsocks && s.method == "aes-256-gcm" && s.password == "ss-secret" && s.port == 8388 && s.name == "SS one", "ss: SIP002 base64url userinfo")
+        check(s.protocolLine == "Shadowsocks", "ss: protocol line")
+    } else { check(false, "ss SIP002 parsed") }
+    check(srv(ss2022)?.method == "2022-blake3-aes-128-gcm" && srv(ss2022)?.password == ss2022Key, "ss: 2022 plain userinfo")
+    let legacy = "ss://" + Data("chacha20-ietf-poly1305:old-pw@203.0.113.62:8389".utf8).base64EncodedString() + "#Old"
+    check(srv(legacy).map { $0.method == "chacha20-ietf-poly1305" && $0.password == "old-pw" && $0.host == "203.0.113.62" && $0.port == 8389 && $0.name == "Old" } == true, "ss: legacy whole-URI base64")
+    check(srv("ss://\(b64url("aes-128-gcm:pa:ss"))@203.0.113.63:8388")?.password == "pa:ss", "ss: ':' inside password kept")
+    check(srv("ss://\(b64url("aes-256-gcm:pw"))@203.0.113.60:8388/?plugin=obfs-local%3Bobfs%3Dhttp#P")?.pluginOpts == "obfs=http", "ss: obfs-local after a slash")
+    refuses("ss://\(b64url("rc4-md5:pw"))@203.0.113.60:8388", "ss stream cipher refused", "rc4-md5")
+    refuses("ss://\(b64url("aes-256-gcm:"))@203.0.113.60:8388", "ss empty password refused", "")
+    refuses("ss://2022-blake3-aes-128-gcm:short@203.0.113.61:8388", "ss 2022 bad key refused", "2022")
+    refuses("ss://2022-blake3-aes-256-gcm:\(ss2022Key.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)@203.0.113.61:8388", "ss 2022 key of wrong size refused", "32")
+
+    if let v = srv(vmURI) {
+        check(v.kind == .vmess && v.uuid == uuid && v.port == 443 && v.method == "auto" && v.name == "VM", "vmess: v2rayN JSON")
+        check(v.security == .tls && v.sni == "v.example.com" && v.transport == .ws(path: "/vm", host: "v.example.com", earlyData: nil), "vmess: tls + ws")
+        check(v.protocolLine == "VMess · TLS · WS", "vmess: protocol line")
+    } else { check(false, "vmess parsed") }
+    var vmBad = vmJSON; vmBad["scy"] = "rc4"
+    refuses("vmess://" + (try! JSONSerialization.data(withJSONObject: vmBad)).base64EncodedString(), "vmess unknown security refused", "")
+    refuses("vmess://auto:\(uuid)@203.0.113.70:443", "vmess non-JSON form refused", "")
+
+    // TUIC, AnyTLS, Hysteria v1, WireGuard, Shadowsocks plugins.
+    if let t = srv(tuicURI) {
+        check(t.kind == .tuic && t.uuid == uuid && t.password == "tu/pw" && t.port == 443 && t.congestion == "bbr" && t.udpRelayMode == "native", "tuic: user, password, congestion, relay mode")
+        check(t.sni == "tu.example.com" && t.allowInsecure && t.alpn == ["h3"] && t.protocolLine == "TUIC · UDP" && t.name == "TU", "tuic: tls fields, name, protocol line")
+    } else { check(false, "tuic parsed") }
+    refuses("tuic://not-a-uuid:pw@203.0.113.90:443", "tuic: bad uuid refused", "UUID")
+    refuses("tuic://\(uuid)@203.0.113.90:443", "tuic: no password refused", "пароля")
+    refuses("tuic://\(uuid):pw@203.0.113.90:443?congestion_control=reno2", "tuic: unknown congestion refused", "перегрузкой")
+    check(srv("tuic://\(uuid):pw@203.0.113.90:443?congestion_control=new-reno")?.congestion == "new_reno", "tuic: new-reno spelled with a dash")
+    if let a = srv(anyURI) {
+        check(a.kind == .anytls && a.password == "any@pw" && a.security == .tls && a.sni == "a.example.com" && a.fingerprint == "chrome" && a.protocolLine == "AnyTLS · TLS", "anytls: password, tls, fp")
+    } else { check(false, "anytls parsed") }
+    check(srv("anytls://pw@203.0.113.93:443?security=reality&pbk=\(pbk)&sni=www.microsoft.com")?.security == .reality, "anytls: reality")
+    refuses("anytls://pw@203.0.113.93:443?security=none", "anytls: no TLS refused", "TLS")
+    if let h = srv(hy1URI) {
+        check(h.kind == .hysteria && h.password == "h1auth" && h.sni == "h1.example.com" && h.upMbps == 30 && h.downMbps == 200 && h.obfsPassword == "ob" && h.alpn == ["hysteria"], "hysteria v1: auth, speeds, obfs")
+        check(h.protocolLine == "Hysteria · UDP" && ShareLink.server(h).isUDP, "hysteria v1: UDP")
+    } else { check(false, "hysteria v1 parsed") }
+    check(srv("hysteria://203.0.113.92:443?auth=x").map { $0.upMbps == 50 && $0.downMbps == 100 } == true, "hysteria v1: default speeds")
+    refuses("hysteria://203.0.113.92:443?protocol=faketcp&auth=x", "hysteria v1: faketcp refused", "UDP")
+    if let w = srv(wgURI) {
+        check(w.kind == .wireguard && w.password == wgPriv && w.publicKey == wgPub && w.localAddresses == ["10.66.0.2/32", "fd00::2/128"], "wireguard: keys and addresses")
+        check(w.reserved == [1, 2, 3] && w.mtu == 1380 && w.preSharedKey == wgPub && w.port == 51820 && w.protocolLine == "WireGuard · UDP", "wireguard: reserved, mtu, psk")
+    } else { check(false, "wireguard parsed") }
+    check(srv("wg://\(wgPriv)@203.0.113.95:51820?publickey=\(wgPub)&address=10.0.0.2")?.localAddresses == ["10.0.0.2/32"], "wg:// with a bare address")
+    refuses("wireguard://key@203.0.113.91:51820#W", "wireguard: bad private key refused", "WireGuard")
+    refuses("wireguard://\(wgPriv)@203.0.113.91:51820?publickey=\(wgPub)", "wireguard: no address refused", "address")
+    if let o = srv("ss://\(b64url("aes-256-gcm:pw"))@203.0.113.96:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dwww.bing.com#O") {
+        check(o.plugin == "obfs-local" && o.pluginOpts == "obfs=http;obfs-host=www.bing.com" && o.protocolLine == "Shadowsocks · obfs", "ss: obfs-local plugin")
+    } else { check(false, "ss obfs plugin parsed") }
+    check(srv("ss://\(b64url("aes-256-gcm:pw"))@203.0.113.96:8388/?plugin=simple-obfs%3Bobfs%3Dtls")?.plugin == "obfs-local", "ss: simple-obfs is obfs-local")
+    check(srv("ss://\(b64url("aes-256-gcm:pw"))@203.0.113.96:443?plugin=v2ray-plugin%3Btls%3Bhost%3Dv.example.com%3Bpath%3D%2Fws")?.plugin == "v2ray-plugin", "ss: v2ray-plugin")
+    refuses("ss://\(b64url("aes-256-gcm:pw"))@203.0.113.96:443?plugin=v2ray-plugin%3Bmode%3Dquic", "ss: v2ray-plugin quic refused", "QUIC")
+    refuses("https://sub.example.com/abc", "subscription link in server field", "подписк")
+
+    // Same server under another name = same key; another password = another server.
+    let k1 = try ShareLink.parse(hyURI).key, k2 = try ShareLink.parse(hyURI.replacingOccurrences(of: "#HY%20Finland", with: "#Renamed")).key
+    let k3 = try ShareLink.parse(hyURI.replacingOccurrences(of: "p%40ss", with: "other")).key
+    check(k1 == k2 && k1 != k3, "server key ignores the name, not the password")
+    check(try ShareLink.parse(trWS).key != ShareLink.parse(trWS.replacingOccurrences(of: "type=ws", with: "type=grpc")).key, "server key includes transport")
+} catch { check(false, "other protocols: \(error)") }
+
+// MARK: Mixed subscription: every usable server kept, the rest summed up by reason
+do {
+    let xh = (1...3).map { "vless://\(uuid)@203.0.113.8\($0):443?type=xhttp&security=tls&sni=x.example.com#XH\($0)" }
+    let lines = [realityURI, hyURI, trWS, ssB64, vmURI, ss2022] + xh + ["juicity://\(uuid):pw@203.0.113.90:443#J"]
+    let r = Subscription.parse(Data(Data(lines.joined(separator: "\n").utf8).base64EncodedString().utf8))
+    check(r.entries.count == 6 && r.links.count == 1 && r.problem == nil, "mixed: all six supported servers imported")
+    check(r.skips.count == 4 && r.skipSummary == "транспорт xhttp есть только в Xray (3); Протокол juicity пока не поддерживается (1)", "mixed: skips grouped by reason with counts (\(r.skipSummary))")
+    let none = Subscription.parse(Data(xh.joined(separator: "\n").utf8))
+    check(none.entries.isEmpty && none.skips.count == 3 && none.skipSummary == "транспорт xhttp есть только в Xray (3)", "nothing usable: reasons kept for the error")
+
+    let xray = """
+    [{"remarks":"Trojan NL","outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"203.0.113.100","port":443,"password":"tr/pw+1"}]},
+      "streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"t.example.com"},"wsSettings":{"path":"/t"}}}]},
+     {"remarks":"SS DE","outbounds":[{"protocol":"shadowsocks","settings":{"servers":[{"address":"203.0.113.101","port":8388,"method":"chacha20-ietf-poly1305","password":"s:s"}]}}]},
+     {"remarks":"VMess FI","outbounds":[{"protocol":"vmess","settings":{"vnext":[{"address":"203.0.113.102","port":443,"users":[{"id":"\(uuid)","alterId":0,"security":"auto"}]}]},
+      "streamSettings":{"network":"grpc","security":"tls","tlsSettings":{"serverName":"v.example.com"},"grpcSettings":{"serviceName":"vg"}}}]},
+     {"remarks":"HY2 SE","outbounds":[{"protocol":"hysteria2","settings":{"servers":[{"address":"203.0.113.103","port":443,"password":"hy-pw"}]},
+      "streamSettings":{"security":"tls","tlsSettings":{"serverName":"hy.example.com"}}}]},
+     {"remarks":"Chain","outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"203.0.113.104","port":443,"password":"x"}]},
+      "streamSettings":{"security":"tls","sockopt":{"dialerProxy":"front"}}},{"protocol":"vless","tag":"front"}]}]
+    """
+    let x = Subscription.parse(Data(xray.utf8))
+    let xs = x.entries.compactMap { if case .server(let s) = $0 { return s }; return nil }
+    check(xs.map(\.kind) == [.trojan, .shadowsocks, .vmess, .hysteria2], "xray: trojan, shadowsocks, vmess, hysteria2 outbounds")
+    check(xs.first.map { $0.password == "tr/pw+1" && $0.transport == .ws(path: "/t", host: nil, earlyData: nil) && $0.sni == "t.example.com" && $0.name == "Trojan NL" } == true, "xray trojan fields")
+    check(xs.count > 1 && xs[1].password == "s:s" && xs[1].method == "chacha20-ietf-poly1305", "xray shadowsocks fields")
+    check(xs.count > 2 && xs[2].transport == .grpc(service: "vg") && xs[2].uuid == uuid && xs[2].name == "VMess FI", "xray vmess fields")
+    check(xs.count > 3 && xs[3].password == "hy-pw" && xs[3].sni == "hy.example.com", "xray hysteria2 fields")
+    check(x.skipped.count == 1 && x.skipped[0].contains("dialerProxy"), "xray: chained trojan skipped")
+    let xwg = """
+    [{"remarks":"WG","outbounds":[{"protocol":"wireguard","settings":{"secretKey":"\(wgPriv)","address":["10.7.0.2/32"],
+      "peers":[{"publicKey":"\(wgPub)","endpoint":"wg.example.com:51820"}],"reserved":[4,5,6],"mtu":1400}}]}]
+    """
+    let w = Subscription.parse(Data(xwg.utf8)).entries.first
+    if case .server(let ws)? = w {
+        check(ws.kind == .wireguard && ws.host == "wg.example.com" && ws.port == 51820 && ws.password == wgPriv && ws.localAddresses == ["10.7.0.2/32"] && ws.reserved == [4, 5, 6] && ws.mtu == 1400 && ws.name == "WG", "xray wireguard outbound")
+    } else { check(false, "xray wireguard parsed") }
+}
+
+// MARK: Config with all four kinds, groups and via
+do {
+    let hy = ExitProfile(name: "HY", code: "fi", share: try ShareLink.parse(hyURI))
+    let tr = ExitProfile(name: "TR", code: "nl", share: try ShareLink.parse(trWS))
+    let ss = ExitProfile(name: "SS", code: "de", share: try ShareLink.parse(ssB64))
+    let s2 = ExitProfile(name: "S2", code: "de", share: try ShareLink.parse(ss2022))
+    let vm = ExitProfile(name: "VM", code: "se", share: try ShareLink.parse(vmURI))
+    let tre = ExitProfile(name: "TRR", code: "us", share: try ShareLink.parse("trojan://pw@203.0.113.51:443?security=reality&pbk=\(pbk)&sid=ab&sni=www.microsoft.com&type=grpc&serviceName=g"))
+    let vl = ExitProfile(name: "VL", code: "nl", link: try VLESSLink.parse(realityURI))
+    var group = ExitProfile(name: "Авто", code: "au", group: [hy.id, vm.id, vl.id])
+    group.id = UUID()
+    let px = ExitProfile(name: "PX", code: "px", proxy: try ProxyServer.parse("203.0.113.30:8000:user1:secret"), via: ss.id)
+    let px2 = ExitProfile(name: "PX2", code: "px", proxy: try ProxyServer.parse("203.0.113.31:8000"), via: group.id)
+    let tu = ExitProfile(name: "TU", code: "jp", share: try ShareLink.parse(tuicURI))
+    let at = ExitProfile(name: "AT", code: "jp", share: try ShareLink.parse(anyURI))
+    let h1 = ExitProfile(name: "H1", code: "jp", share: try ShareLink.parse(hy1URI))
+    let wg = ExitProfile(name: "WG", code: "jp", share: try ShareLink.parse(wgURI))
+    let so = ExitProfile(name: "SO", code: "jp", share: try ShareLink.parse("ss://\(b64url("aes-256-gcm:pw"))@203.0.113.96:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dwww.bing.com"))
+    var group2 = ExitProfile(name: "Авто 2", code: "au", group: [tu.id, wg.id, h1.id])
+    group2.id = UUID()
+    let px3 = ExitProfile(name: "PX3", code: "px", proxy: try ProxyServer.parse("203.0.113.32:8000"), via: wg.id)
+    check(hy.isServer && hy.server != nil && hy.link == nil && hy.protocolLine == "Hysteria2 · UDP", "ExitProfile(share:) stores a server")
+    check(!hy.serverForDisplay.contains("p@ss") && !vm.serverForDisplay.contains(uuid) && !ss.serverForDisplay.contains("ss-secret"), "no secrets in the displayed address")
+    // An HTTPS proxy, as the first Lanes had them: TLS with a pinned public key.
+    let pin = Data(repeating: 7, count: 32).base64EncodedString()
+    let pxs = ExitProfile(name: "PXS", code: "ps", proxy: ProxyServer(kind: .http, host: "203.0.113.33", port: 8443, username: "u", password: "p",
+                                                                      tlsServerName: "proxy.example.com", tlsPin: pin))
+    var plan = RoutingPlan(exits: [hy, tr, ss, s2, vm, tre, vl, group, px, px2, tu, at, h1, wg, so, group2, px3, pxs])
+    plan.probeClientPath = "/Applications/Lanes.app"
+    plan.cachePath = NSTemporaryDirectory() + "lanes-test-cache.db"
+    plan.apps = [AppRoute(bundlePath: "/Applications/X.app", bundleID: "x", displayName: "X", target: .exit(group.id))]
+    plan.defaultTarget = .exit(tr.id)
+    let c = try SingBoxConfig.build(plan)
+    let obs = c["outbounds"] as! [[String: Any]]
+    func ob(_ e: ExitProfile) -> [String: Any] { obs.first { $0["tag"] as? String == e.tag } ?? [:] }
+    let ho = ob(hy), hot = ho["tls"] as? [String: Any] ?? [:]
+    check(ho["type"] as? String == "hysteria2" && ho["password"] as? String == "p@ss" && ho["server_ports"] as? [String] == ["20000:30000"], "hysteria2 outbound")
+    check((ho["obfs"] as? [String: Any])?["type"] as? String == "salamander" && hot["insecure"] as? Bool == true && hot["alpn"] as? [String] == ["h3"], "hysteria2 obfs and tls")
+    let to = ob(tr)
+    check(to["type"] as? String == "trojan" && (to["tls"] as? [String: Any])?["server_name"] as? String == "t.example.com" && (to["transport"] as? [String: Any])?["type"] as? String == "ws", "trojan outbound")
+    let trt = ob(tre)["tls"] as? [String: Any] ?? [:]
+    check((trt["reality"] as? [String: Any])?["public_key"] as? String == pbk && (trt["utls"] as? [String: Any])?["fingerprint"] as? String == "chrome", "trojan reality outbound, uTLS defaulted")
+    check(ob(ss)["type"] as? String == "shadowsocks" && ob(ss)["method"] as? String == "aes-256-gcm" && ob(ss)["tls"] == nil, "shadowsocks outbound")
+    let vo = ob(vm)
+    check(vo["type"] as? String == "vmess" && vo["uuid"] as? String == uuid && vo["security"] as? String == "auto" && vo["alter_id"] as? Int == 0, "vmess outbound")
+    check((ob(group)["outbounds"] as? [String]) == [hy.tag, vm.tag, vl.tag], "auto group of mixed protocols")
+    check(ob(px)["detour"] as? String == ss.tag && ob(px2)["detour"] as? String == group.tag, "proxy via a Shadowsocks exit and via a group")
+    let tuo = ob(tu), tut = tuo["tls"] as? [String: Any] ?? [:]
+    check(tuo["type"] as? String == "tuic" && tuo["uuid"] as? String == uuid && tuo["password"] as? String == "tu/pw" && tuo["congestion_control"] as? String == "bbr" && tuo["udp_relay_mode"] as? String == "native", "tuic outbound")
+    check(tut["server_name"] as? String == "tu.example.com" && tut["insecure"] as? Bool == true && tut["alpn"] as? [String] == ["h3"], "tuic tls")
+    let ato = ob(at)
+    check(ato["type"] as? String == "anytls" && ato["password"] as? String == "any@pw" && (ato["tls"] as? [String: Any])?["server_name"] as? String == "a.example.com", "anytls outbound")
+    let h1o = ob(h1)
+    check(h1o["type"] as? String == "hysteria" && h1o["auth_str"] as? String == "h1auth" && h1o["up_mbps"] as? Int == 30 && h1o["down_mbps"] as? Int == 200 && h1o["obfs"] as? String == "ob", "hysteria v1 outbound")
+    check(ob(so)["plugin"] as? String == "obfs-local" && ob(so)["plugin_opts"] as? String == "obfs=http;obfs-host=www.bing.com", "shadowsocks plugin outbound")
+    let eps = c["endpoints"] as? [[String: Any]] ?? []
+    let wge = eps.first { $0["tag"] as? String == wg.tag } ?? [:]
+    let peer = (wge["peers"] as? [[String: Any]])?.first ?? [:]
+    check(ob(wg).isEmpty && wge["type"] as? String == "wireguard" && wge["private_key"] as? String == wgPriv && wge["address"] as? [String] == ["10.66.0.2/32", "fd00::2/128"] && wge["mtu"] as? Int == 1380, "wireguard endpoint, not an outbound")
+    check(peer["address"] as? String == "203.0.113.94" && peer["port"] as? Int == 51820 && peer["public_key"] as? String == wgPub && peer["reserved"] as? [Int] == [1, 2, 3], "wireguard peer")
+    check((ob(group2)["outbounds"] as? [String]) == [tu.tag, wg.tag, h1.tag] && ob(px3)["detour"] as? String == wg.tag, "group and proxy through UDP protocols")
+    let pso = ob(pxs), pst = pso["tls"] as? [String: Any] ?? [:]
+    check(pso["type"] as? String == "http" && pst["enabled"] as? Bool == true && pst["server_name"] as? String == "proxy.example.com"
+          && pst["certificate_public_key_sha256"] as? [String] == [pin], "HTTPS proxy: TLS with the pinned key")
+    check(ob(px)["tls"] == nil, "plain proxy has no TLS")
+    check(pxs.protocolLine == "HTTPS-прокси", "HTTPS proxy is named so")
+    var bad = plan; bad.exits[7].group = [hy.id, px.id]
+    check((try? SingBoxConfig.build(bad)) == nil, "proxy still cannot be a group member")
+
+    // sing-box itself accepts the config.
+    let bin = FileManager.default.currentDirectoryPath + "/Vendor/sing-box"
+    if FileManager.default.isExecutableFile(atPath: bin) {
+        let file = NSTemporaryDirectory() + "lanes-test-config-\(UUID().uuidString).json"
+        try JSONSerialization.data(withJSONObject: c, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: file))
+        let p = Process(); p.executableURL = URL(fileURLWithPath: bin); p.arguments = ["check", "-c", file]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        try p.run(); p.waitUntilExit()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        check(p.terminationStatus == 0, "sing-box check passes on every protocol\(out.isEmpty ? "" : ": " + out)")
+        try? FileManager.default.removeItem(atPath: file)
+    } else { print("skip sing-box check: Vendor/sing-box not found") }
+
+    // Root-side checks.
+    let safe = try plan.sanitizedForRoot()
+    check(safe.exits.count == plan.exits.count, "valid servers pass the root checks")
+    func rejected(_ change: (inout ServerLink) -> Void, _ name: String) {
+        var p = plan
+        var s = p.exits[0].server!; change(&s); p.exits[0].server = s
+        do { _ = try p.sanitizedForRoot(); check(false, name) } catch { check(error as? RoutingPlan.SanitizeError == .badExit("HY"), name) }
+    }
+    rejected({ $0.password = "a\nb" }, "root rejects control characters in a password")
+    rejected({ $0.host = "evil\u{0}.com" }, "root rejects control characters in a host")
+    rejected({ $0.port = 0 }, "root rejects port 0")
+    rejected({ $0.kind = .shadowsocks; $0.method = "rc4-md5"; $0.security = .none; $0.serverPorts = []; $0.obfsPassword = nil }, "root rejects a non-AEAD method")
+    rejected({ $0.serverPorts = ["1:99999"] }, "root rejects a bad port range")
+    rejected({ $0.password = String(repeating: "x", count: 5000) }, "root rejects an oversized password")
+    rejected({ $0.transport = .ws(path: "/", host: nil, earlyData: nil) }, "root rejects Hysteria2 with a transport")
+    rejected({ $0.kind = .vmess; $0.uuid = uuid; $0.method = "rc4" }, "root rejects an unknown VMess security")
+    func proxyRejected(_ change: (inout ProxyServer) -> Void, _ name: String) {
+        var p = plan
+        let i = p.exits.firstIndex { $0.id == pxs.id }!
+        var x = p.exits[i].proxy!; change(&x); p.exits[i].proxy = x
+        do { _ = try p.sanitizedForRoot(); check(false, name) } catch { check(error as? RoutingPlan.SanitizeError == .badExit("PXS"), name) }
+    }
+    proxyRejected({ $0.tlsServerName = "evil\ncom" }, "root rejects a bad TLS name on a proxy")
+    proxyRejected({ $0.tlsPin = "short" }, "root rejects a bad certificate pin")
+    var socksTLS = plan
+    let si = socksTLS.exits.firstIndex { $0.id == pxs.id }!
+    socksTLS.exits[si].proxy!.kind = .socks5
+    check(try socksTLS.sanitizedForRoot().exits[si].proxy?.tlsServerName == nil, "root drops TLS from a SOCKS5 proxy")
+
+    // An old helper must still read a VLESS-only plan; servers add a new key.
+    let enc = JSONEncoder()
+    let vOnly = String(decoding: try enc.encode(RoutingPlan(exits: [vl])), as: UTF8.self)
+    check(!vOnly.contains("\"server\""), "VLESS-only plan has no server key")
+    let back = try JSONDecoder().decode(RoutingPlan.self, from: try enc.encode(plan))
+    check(back.exits.map(\.server) == plan.exits.map(\.server), "servers survive encode/decode")
+} catch { check(false, "server config: \(error)") }
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

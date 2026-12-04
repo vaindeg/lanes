@@ -5,3 +5,8 @@ Legacy/
 Vendor/sing-box
 Vendor/sing-box.official*
 Vendor/*.bak
+*.log
+xcuserdata/
+.swiftpm/
+*.tar.gz
+*.dmg

@@ -22,6 +22,9 @@ enum Theme {
     static let cardRadius: CGFloat = 10
     static let controlRadius: CGFloat = 7
     static let gap: CGFloat = 10
+    /// Where text starts inside a field, a tab strip or a text box. A caps label above a control starts here too,
+    /// so the label and the text under it begin on one line.
+    static let fieldInset: CGFloat = 10
 
     // MARK: Fonts
 
@@ -59,6 +62,7 @@ extension Color {
 }
 
 // MARK: - Building blocks
+// Titles and labels passed to these components are Russian and translated here with `L` (see L10n.swift).
 
 struct Card<Content: View>: View {
     var title: String?
@@ -71,7 +75,7 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 12) {
             if let title {
                 HStack {
-                    Text(title.uppercased()).font(Theme.ui(11, .semibold)).tracking(1.1).foregroundStyle(Theme.text)
+                    Text(L(title).uppercased()).font(Theme.ui(11, .semibold)).tracking(1.1).foregroundStyle(Theme.text)
                     Spacer()
                     if let trailing { trailing }
                 }
@@ -94,7 +98,7 @@ struct CapsLabel: View {
     var color: Color = Theme.text2
     var size: CGFloat = 10
     var body: some View {
-        Text(text.uppercased()).font(Theme.ui(size, .semibold)).tracking(1).foregroundStyle(color)
+        Text(L(text).uppercased()).font(Theme.ui(size, .semibold)).tracking(1).foregroundStyle(color)
     }
 }
 
@@ -127,22 +131,20 @@ struct StatusTag: View {
     var body: some View {
         HStack(spacing: 6) {
             StatusDot(tone: tone)
-            Text(text.uppercased()).font(Theme.ui(10, .semibold)).tracking(0.8).foregroundStyle(tone.color)
+            Text(L(text).uppercased()).font(Theme.ui(10, .semibold)).tracking(0.8).foregroundStyle(tone.color)
         }
     }
 }
 
+/// A short value label. Plain coloured text, no box: the owner found boxed pills bulky.
 struct Pill: View {
     var text: String
     var color: Color = Theme.accent
     var body: some View {
-        Text(text.uppercased())
-            .font(Theme.ui(10, .semibold)).tracking(0.6)
+        Text(text)
+            .font(Theme.ui(12, .medium))
             .lineLimit(1).truncationMode(.tail)
             .foregroundStyle(color)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(color.opacity(0.35), lineWidth: 1))
     }
 }
 
@@ -228,9 +230,10 @@ struct Tabs: View {
         HStack(spacing: 2) {
             ForEach(items.indices, id: \.self) { i in
                 Button { selection = i } label: {
-                    Text(items[i].uppercased()).font(Theme.ui(10, .semibold)).tracking(0.8)
+                    Text(L(items[i]).uppercased()).font(Theme.ui(10, .semibold)).tracking(0.8)
                         .foregroundStyle(selection == i ? Theme.onAccent : Theme.text2)
-                        .padding(.horizontal, 9).frame(height: 22)
+                        // 2 pt strip padding + 8 = Theme.fieldInset: the first title starts under a caps label.
+                        .padding(.horizontal, Theme.fieldInset - 2).frame(height: 22)
                         .background(selection == i ? Theme.accent : Color.clear, in: RoundedRectangle(cornerRadius: 5))
                 }
                 .buttonStyle(.plain)
@@ -314,14 +317,17 @@ struct KeyValueRow: View {
     var key: String
     var value: String
     var mono = false
+    /// Off for the last row: dividers go between rows, not under the last one.
+    var divider = true
     var body: some View {
         HStack {
-            Text(key).font(Theme.ui(11)).foregroundStyle(Theme.text2)
+            Text(L(key)).font(Theme.ui(11)).foregroundStyle(Theme.text2)
             Spacer()
             Text(value).font(mono ? Theme.mono(11) : Theme.ui(11, .medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
         }
         .padding(.vertical, 5)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+        // lineStrong: Theme.line is lost on the card fill.
+        .overlay(alignment: .bottom) { if divider { Rectangle().fill(Theme.lineStrong).frame(height: 1) } }
     }
 }
 
@@ -335,12 +341,12 @@ struct ThemedField: View {
         VStack(alignment: .leading, spacing: 5) {
             CapsLabel(text: label, size: 9)
             Group {
-                if secure { SecureField(placeholder, text: $text) } else { TextField(placeholder, text: $text) }
+                if secure { SecureField(L(placeholder), text: $text) } else { TextField(L(placeholder), text: $text) }
             }
             .textFieldStyle(.plain)
             .font(Theme.ui(12))
             .foregroundStyle(Theme.text)
-            .padding(.horizontal, 10).frame(height: 30)
+            .padding(.horizontal, Theme.fieldInset).frame(height: 30)
             .background(Theme.field, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
             .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius).strokeBorder(Theme.line, lineWidth: 1))
         }

@@ -72,13 +72,19 @@ struct HelperStatus: Codable, Equatable {
     /// which are what it observes. The app adopts this one. Missing in helpers before this field.
     var requested: DesiredState? = nil
 
-    static let currentVersion = 8
+    static let currentVersion = 10
 }
 
 extension RoutingPlan {
-    enum SanitizeError: Error, LocalizedError {
+    enum SanitizeError: Error, LocalizedError, Equatable {
         case weakSecret
-        var errorDescription: String? { "Секрет управления слишком короткий: переустановите настройки из приложения" }
+        case badExit(String)
+        var errorDescription: String? {
+            switch self {
+            case .weakSecret: return "Секрет управления слишком короткий: переустановите настройки из приложения"
+            case .badExit(let n): return "Сервер «\(n)» содержит недопустимые данные и не применён: удалите и добавьте его заново"
+            }
+        }
     }
 
     /// Forces every field that names a path or an interface and caps sizes, whatever the app sent.
@@ -101,11 +107,18 @@ extension RoutingPlan {
         }
         for i in p.exits.indices {
             p.exits[i].name = String(p.exits[i].name.prefix(80))
+            // Every string that reaches the engine config is checked again here: root never trusts the app.
+            do { try p.exits[i].link?.validate(); try p.exits[i].server?.validate() }
+            catch { throw SanitizeError.badExit(p.exits[i].name) }
             if let g = p.exits[i].group { p.exits[i].group = Array(g.prefix(RoutingPlan.maxExits)) }
             if var px = p.exits[i].proxy {
                 px.host = String(px.host.prefix(253))
                 px.username = px.username.map { String($0.prefix(256)) }
                 px.password = px.password.map { String($0.prefix(256)) }
+                if px.kind != .http { px.tlsServerName = nil }
+                if px.tlsServerName == nil { px.tlsPin = nil }
+                if let n = px.tlsServerName, !ProxyServer.validServerName(n) { throw SanitizeError.badExit(p.exits[i].name) }
+                if let pin = px.tlsPin, !ProxyServer.validPin(pin) { throw SanitizeError.badExit(p.exits[i].name) }
                 p.exits[i].proxy = px
             }
         }

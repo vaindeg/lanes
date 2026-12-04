@@ -34,15 +34,47 @@ struct ExitProfile: Codable, Hashable, Identifiable {
     var code: String
     /// Set for VLESS exits. Optional so plans with only VLESS exits still decode in older helpers.
     var link: VLESSLink?
+    /// Set for Hysteria2 / Trojan / Shadowsocks / VMess exits.
+    var server: ServerLink?
     /// Set for plain proxy exits.
     var proxy: ProxyServer?
-    /// Proxy exits only: reach the proxy through this VLESS exit (or auto group), so the network sees only VLESS.
+    /// Proxy exits only: reach the proxy through this server exit (or auto group), so the network sees only that protocol.
     var via: UUID?
-    /// Auto group: VLESS exits to choose from. The engine keeps a working one and switches when it fails.
+    /// Auto group: server exits (any protocol, not proxies) to choose from. The engine keeps a working one and switches when it fails.
     var group: [UUID]?
 
     init(id: UUID = UUID(), name: String, code: String, link: VLESSLink) {
         self.id = id; self.name = name; self.code = code; self.link = link
+    }
+
+    init(id: UUID = UUID(), name: String, code: String, server: ServerLink) {
+        self.id = id; self.name = name; self.code = code; self.server = server
+    }
+
+    init(id: UUID = UUID(), name: String, code: String, share: ShareLink) {
+        self.id = id; self.name = name; self.code = code
+        setShare(share)
+    }
+
+    /// The server behind a VLESS or other-protocol exit.
+    var share: ShareLink? { link.map(ShareLink.vless) ?? server.map(ShareLink.server) }
+    /// A server (not a proxy, not a group): can be an auto-group member or the `via` hop of a proxy.
+    var isServer: Bool { link != nil || server != nil }
+
+    /// Makes this a server exit of the given link (drops proxy settings).
+    mutating func setShare(_ s: ShareLink) {
+        switch s {
+        case .vless(let l): link = l; server = nil
+        case .server(let x): server = x; link = nil
+        }
+        proxy = nil; via = nil
+    }
+
+    /// "VLESS · Reality", "Hysteria2 · UDP", "SOCKS5", "Авто".
+    var protocolLine: String {
+        if let s = share { return s.protocolLine }
+        if let p = proxy { return p.kindTitle + "-прокси" }
+        return isGroup ? "Авто-группа" : "—"
     }
 
     init(id: UUID = UUID(), name: String, code: String, proxy: ProxyServer, via: UUID? = nil) {
@@ -62,18 +94,19 @@ struct ExitProfile: Codable, Hashable, Identifiable {
     var tag: String { "exit-" + id.uuidString.lowercased() }
     var probeTag: String { "probe-" + id.uuidString.lowercased() }
 
-    var serverForDisplay: String { link?.hostForDisplay ?? proxy?.hostForDisplay ?? (isGroup ? "авто из \(group!.count) серверов" : "—") }
+    var serverForDisplay: String { share?.hostForDisplay ?? proxy?.hostForDisplay ?? (isGroup ? "авто из \(group!.count) серверов" : "—") }
     /// Changes when the exit would connect somewhere else (name and code do not count).
-    var connectionKey: String { "\(link.map { "\($0)" } ?? "")|\(proxy.map { "\($0)" } ?? "")|\(via?.uuidString ?? "")|\((group ?? []).map(\.uuidString).joined(separator: ","))" }
+    var connectionKey: String { "\(link.map { "\($0)" } ?? "")|\(server.map { "\($0)" } ?? "")|\(proxy.map { "\($0)" } ?? "")|\(via?.uuidString ?? "")|\((group ?? []).map(\.uuidString).joined(separator: ","))" }
 }
 
 extension ExitProfile {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Выход"
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Сервер"
         code = try c.decodeIfPresent(String.self, forKey: .code) ?? ""
         link = try c.decodeIfPresent(VLESSLink.self, forKey: .link)
+        server = try c.decodeIfPresent(ServerLink.self, forKey: .server)
         proxy = try c.decodeIfPresent(ProxyServer.self, forKey: .proxy)
         via = try c.decodeIfPresent(UUID.self, forKey: .via)
         group = try c.decodeIfPresent([UUID].self, forKey: .group)
@@ -89,6 +122,22 @@ struct ProxyServer: Codable, Hashable {
     var port: Int
     var username: String?
     var password: String?
+    /// HTTP only: the proxy is reached over TLS (an HTTPS proxy) with this server name. Nil: plain HTTP.
+    /// Set by the import from the first Lanes; older helpers ignore it, so the app requires helper v10 for it.
+    var tlsServerName: String?
+    /// With TLS: base64 SHA-256 of the proxy certificate's public key. A matching self-signed certificate is accepted.
+    var tlsPin: String?
+
+    var usesTLS: Bool { kind == .http && tlsServerName != nil }
+    var kindTitle: String { kind == .socks5 ? "SOCKS5" : (usesTLS ? "HTTPS" : "HTTP") }
+
+    static func validServerName(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 253 && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-._:".contains($0)) }
+    }
+
+    static func validPin(_ s: String) -> Bool {
+        s.count == 44 && Data(base64Encoded: s)?.count == 32
+    }
 
     enum ParseError: Error, LocalizedError, Equatable {
         case empty, noHost, badPort, badScheme(String), tlsProxy

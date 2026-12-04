@@ -307,10 +307,20 @@ struct SiteIcon: View {
     }
 
     var body: some View {
+        if let mark = BuiltInSiteMark.match(site) {
+            mark.view(size: size)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else {
+            fetched
+        }
+    }
+
+    private var fetched: some View {
         let domains = SiteIconCache.candidates(for: site)
         let icon = domains.first.flatMap { cache.icons[$0] }
         let radius = size * 0.24
-        ZStack {
+        return ZStack {
             if let icon {
                 loaded(icon, radius: radius).transition(.opacity)
             } else {
@@ -345,5 +355,94 @@ struct SiteIcon: View {
         return shape.fill(color.opacity(0.13))
             .overlay(shape.strokeBorder(color.opacity(0.4), lineWidth: 1))
             .overlay(Text(letter).font(Theme.display(size * 0.5, .medium)).foregroundStyle(color))
+    }
+}
+
+// MARK: - Built-in marks
+
+/// Drawn icons for presets whose sites cannot be fetched (e.g. tbank.ru serves a certificate from the Russian
+/// Ministry CA, which macOS does not trust). Checked before the network; matched by group name or by domain.
+struct BuiltInSiteMark {
+    /// Group names, compared case-insensitively.
+    let names: [String]
+    /// Domains: a group containing one of them (or a subdomain) gets the mark.
+    let domains: [String]
+    let draw: (CGFloat) -> AnyView
+
+    func view(size: CGFloat) -> AnyView { draw(size) }
+
+    static let all: [BuiltInSiteMark] = [
+        // First: «Белые списки» contains tbank.ru, which the T-Bank mark below matches by domain. Names only, so a
+        // group that merely has sberbank.ru and the like keeps its own icon.
+        BuiltInSiteMark(names: [RussianWhitelist.groupName, "Whitelist (Russia)", "Белые списки"],
+                        domains: [],
+                        draw: { AnyView(RussianFlagMark(size: $0)) }),
+        BuiltInSiteMark(names: ["Банки РФ", "Т-Банк", "Тинькофф", "T-Bank", "Tinkoff"],
+                        domains: ["tbank.ru", "tinkoff.ru"],
+                        draw: { AnyView(TBankMark(size: $0)) }),
+    ]
+
+    static func match(_ site: SiteRoute) -> BuiltInSiteMark? {
+        let name = site.name.trimmingCharacters(in: .whitespaces).lowercased()
+        let domains = site.domains.map { d -> String in
+            var s = d.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if s.hasPrefix("*.") { s.removeFirst(2) } else if s.hasPrefix(".") { s.removeFirst() }
+            return s
+        }
+        return all.first { m in
+            m.names.contains { $0.lowercased() == name }
+                || domains.contains { d in m.domains.contains { d == $0 || d.hasSuffix("." + $0) } }
+        }
+    }
+}
+
+/// Russian flag on a rounded tile: white, blue, red in three equal bands. For «Белые списки (Россия)».
+struct RussianFlagMark: View {
+    var size: CGFloat
+    static let blue = Color(red: 0x00 / 255, green: 0x39 / 255, blue: 0xA6 / 255)
+    static let red = Color(red: 0xD5 / 255, green: 0x2B / 255, blue: 0x1E / 255)
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+        VStack(spacing: 0) {
+            Color.white
+            Self.blue
+            Self.red
+        }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Theme.line, lineWidth: 1))
+    }
+}
+
+/// T-Bank-style mark: yellow shield with a dark «Т», on a dark rounded tile.
+struct TBankMark: View {
+    var size: CGFloat
+    static let yellow = Color(red: 1, green: 0xDD / 255, blue: 0x2D / 255)
+    static let ink = Color(red: 0x33 / 255, green: 0x33 / 255, blue: 0x33 / 255)
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+        Canvas { ctx, sz in
+            let s = min(sz.width, sz.height)
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * s, y: y * s) }
+            // Shield: flat top, straight sides, a soft point at the bottom.
+            var shield = Path()
+            shield.move(to: p(0.2, 0.17))
+            shield.addLine(to: p(0.8, 0.17))
+            shield.addLine(to: p(0.8, 0.52))
+            shield.addCurve(to: p(0.5, 0.86), control1: p(0.8, 0.70), control2: p(0.64, 0.80))
+            shield.addCurve(to: p(0.2, 0.52), control1: p(0.36, 0.80), control2: p(0.2, 0.70))
+            shield.closeSubpath()
+            ctx.fill(shield, with: .color(Self.yellow))
+            // «Т»: a bar and a stem.
+            var t = Path()
+            t.addRect(CGRect(x: 0.32 * s, y: 0.31 * s, width: 0.36 * s, height: 0.095 * s))
+            t.addRect(CGRect(x: 0.4525 * s, y: 0.31 * s, width: 0.095 * s, height: 0.40 * s))
+            ctx.fill(t, with: .color(Self.ink))
+        }
+        .frame(width: size, height: size)
+        .background(shape.fill(Theme.field))
+        .overlay(shape.strokeBorder(Theme.lineStrong, lineWidth: 1))
     }
 }

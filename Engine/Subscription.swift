@@ -2,28 +2,60 @@ import Foundation
 import CryptoKit
 
 /// Reads what a subscription URL returns: a list of share links (plain or base64), or Xray JSON configs
-/// (what panels send to Happ). Only VLESS servers sing-box can run are kept.
+/// (what panels send to Happ). Servers sing-box can run are kept (VLESS, Hysteria2, Hysteria, TUIC, AnyTLS, Trojan,
+/// Shadowsocks, VMess, WireGuard);
+/// every other one is skipped with a reason, never failing the whole subscription.
 enum Subscription {
+    struct Skip: Equatable {
+        var name: String
+        var reason: String
+    }
+
     struct Result {
-        var links: [VLESSLink] = []
+        var entries: [ShareLink] = []
+        /// The VLESS servers among `entries`.
+        var links: [VLESSLink] { entries.compactMap { if case .vless(let l) = $0 { return l }; return nil } }
         /// Entries that looked like servers but could not be used, with the reason.
-        var skipped: [String] = []
+        var skips: [Skip] = []
+        var skipped: [String] { skips.map { "\($0.name): \($0.reason)" } }
         /// Text the panel sends as fake servers (0.0.0.0:1), e.g. "Включите отправку HWID".
         var notices: [String] = []
         /// The body is something else entirely (a web page, a Clash config): what to tell the user.
         var problem: String?
+
+        /// Skips grouped by reason, most frequent first: "транспорт xhttp есть только в Xray (3), протокол tuic пока не поддерживается (1)".
+        var skipSummary: String {
+            var counts: [String: Int] = [:], order: [String] = []
+            for s in skips {
+                if counts[s.reason] == nil { order.append(s.reason) }
+                counts[s.reason, default: 0] += 1
+            }
+            return order.enumerated().sorted { a, b in
+                let ca = counts[a.element]!, cb = counts[b.element]!
+                return ca != cb ? ca > cb : a.offset < b.offset
+            }.map { "\($0.element) (\(counts[$0.element]!))" }.joined(separator: "; ")
+        }
     }
 
     static let htmlProblem = "Вместо подписки пришла веб-страница. Скопируйте саму ссылку на подписку (её дают в боте или в личном кабинете кнопкой «Скопировать ссылку»), а не адрес страницы."
-    static let clashProblem = "Подписка пришла в формате Clash (YAML), его Lanes не читает. Возьмите ссылку для Happ или v2rayN: она даёт обычный список vless:// ссылок."
+    static let clashProblem = "Подписка пришла в формате Clash (YAML), его Lanes не читает. Возьмите ссылку для Happ или v2rayN: она даёт обычный список ссылок на серверы."
 
     /// Panels put messages to the user in fake servers pointing nowhere.
-    static func isPlaceholder(_ l: VLESSLink) -> Bool {
-        ["0.0.0.0", "127.0.0.1", "::", "localhost"].contains(l.host) || l.port <= 1
+    static func isPlaceholder(_ l: VLESSLink) -> Bool { isPlaceholder(host: l.host, port: l.port) }
+    static func isPlaceholder(host: String, port: Int) -> Bool {
+        ["0.0.0.0", "127.0.0.1", "::", "localhost"].contains(host) || port <= 1
     }
 
-    private static func keep(_ l: VLESSLink, in r: inout Result) {
-        if isPlaceholder(l) { r.notices.append(l.name) } else { r.links.append(l) }
+    private static func keep(_ l: ShareLink, in r: inout Result) {
+        if isPlaceholder(host: l.host, port: l.port) { r.notices.append(l.name) } else { r.entries.append(l) }
+    }
+
+    /// Short reason for the summary.
+    static func reason(_ error: Error) -> String {
+        if case VLESSLink.ParseError.unsupportedTransport(let t) = error {
+            return ["xhttp", "splithttp"].contains(t) ? "транспорт \(t) есть только в Xray" : "транспорт \(t) не поддерживается"
+        }
+        return (error as? LocalizedError)?.errorDescription ?? "ошибка в ссылке"
     }
 
     static func parse(_ data: Data) -> Result {
@@ -33,7 +65,7 @@ enum Subscription {
         }
         var r: Result
         if let decoded = decodeBase64(text), decoded.contains("://") { r = parseLines(stripBOM(decoded)) } else { r = parseLines(text) }
-        if r.links.isEmpty { r.problem = bodyProblem(text) }
+        if r.entries.isEmpty && r.skips.isEmpty { r.problem = bodyProblem(text) }
         return r
     }
 
@@ -54,16 +86,19 @@ enum Subscription {
         return nil
     }
 
+    /// Schemes that look like servers but sing-box (or Lanes) cannot run.
+    static let unsupportedSchemes: Set<String> = ["ssr", "juicity", "snell", "naive+https"]
+
     static func parseLines(_ text: String) -> Result {
         var r = Result()
         for line in text.components(separatedBy: .newlines) {
             let l = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "\u{FEFF}")))
             guard let scheme = l.range(of: "://").map({ l[..<$0.lowerBound].lowercased() }) else { continue }
-            if scheme == "vless" {
-                do { keep(try VLESSLink.parse(l), in: &r) }
-                catch { r.skipped.append(nameFromFragment(l) + ": " + ((error as? LocalizedError)?.errorDescription ?? "ошибка")) }
-            } else if ["vmess", "trojan", "ss", "hysteria2", "hy2", "tuic"].contains(scheme) {
-                r.skipped.append(nameFromFragment(l) + ": протокол \(scheme) пока не поддерживается")
+            if scheme == "vless" || ServerLink.schemes[scheme] != nil {
+                do { keep(try ShareLink.parse(l), in: &r) }
+                catch { r.skips.append(Skip(name: nameFromFragment(l), reason: reason(error))) }
+            } else if unsupportedSchemes.contains(scheme) {
+                r.skips.append(Skip(name: nameFromFragment(l), reason: ServerLink.unsupportedText(scheme)))
             }
         }
         return r
@@ -85,51 +120,121 @@ enum Subscription {
 
     // MARK: Xray JSON
 
+    static let xrayServerProtocols: Set<String> = ["vless", "trojan", "shadowsocks", "vmess", "hysteria2", "hysteria", "wireguard"]
+
     static func parseXray(_ json: Any) -> Result {
         var r = Result()
         let configs: [[String: Any]] = (json as? [[String: Any]]) ?? ((json as? [String: Any]).map { [$0] } ?? [])
         for config in configs {
             let name = (config["remarks"] as? String) ?? "сервер"
             let outbounds = config["outbounds"] as? [[String: Any]] ?? []
-            // The first VLESS outbound is the server; chains (dialerProxy) are not supported.
-            guard let ob = outbounds.first(where: { ($0["protocol"] as? String)?.lowercased() == "vless" }) else {
+            // The first server outbound is the server; chains (dialerProxy) are not supported.
+            guard let ob = outbounds.first(where: { xrayServerProtocols.contains(($0["protocol"] as? String ?? "").lowercased()) }) else {
                 if let p = outbounds.first?["protocol"] as? String, !["freedom", "blackhole", "dns"].contains(p) {
-                    r.skipped.append("\(name): протокол \(p) пока не поддерживается")
+                    r.skips.append(Skip(name: name, reason: ServerLink.unsupportedText(p.lowercased())))
                 }
                 continue
             }
             // A chain (this server reached through another outbound) would run as a plain direct exit: skip it.
             let sockopt = (ob["streamSettings"] as? [String: Any])?["sockopt"] as? [String: Any]
             if (sockopt?["dialerProxy"] as? String).map({ !$0.isEmpty }) == true || ob["proxySettings"] != nil {
-                r.skipped.append("\(name): цепочка через другой сервер (dialerProxy) не поддерживается")
+                r.skips.append(Skip(name: name, reason: "цепочка через другой сервер (dialerProxy) не поддерживается"))
                 continue
             }
-            do { keep(try VLESSLink.parse(shareLink(from: ob, name: name)), in: &r) }
-            catch { r.skipped.append("\(name): " + ((error as? LocalizedError)?.errorDescription ?? "ошибка")) }
+            do { keep(try xrayServer(ob, name: name), in: &r) }
+            catch { r.skips.append(Skip(name: name, reason: reason(error))) }
         }
         return r
     }
 
-    /// Rebuilds the vless:// link an Xray outbound stands for, so it goes through the same checks as a pasted link.
-    static func shareLink(from ob: [String: Any], name: String) throws -> String {
+    /// The server an Xray outbound stands for, rebuilt as a share link so it goes through the same checks as a pasted one.
+    static func xrayServer(_ ob: [String: Any], name: String) throws -> ShareLink {
+        let proto = (ob["protocol"] as? String ?? "").lowercased()
         let settings = ob["settings"] as? [String: Any] ?? [:]
-        var server = settings
-        var user: [String: Any] = settings
-        if let vnext = (settings["vnext"] as? [[String: Any]])?.first {
-            server = vnext
-            user = (vnext["users"] as? [[String: Any]])?.first ?? [:]
-        }
-        guard let address = server["address"] as? String, !address.isEmpty else { throw VLESSLink.ParseError.noHost }
-        guard let port = (server["port"] as? Int) ?? (server["port"] as? String).flatMap(Int.init) else { throw VLESSLink.ParseError.badPort }
-        guard let id = user["id"] as? String, !id.isEmpty else { throw VLESSLink.ParseError.badUUID }
-
         let stream = ob["streamSettings"] as? [String: Any] ?? [:]
+        func portOf(_ d: [String: Any]) -> Int? { (d["port"] as? Int) ?? (d["port"] as? String).flatMap(Int.init) }
+        func hostPart(_ a: String) -> String { a.contains(":") ? "[\(a)]" : a }
+        func named(_ l: ShareLink) -> ShareLink {
+            guard case .server(var s) = l else { return l }
+            s.name = name
+            return .server(s)
+        }
+        let server = (settings["servers"] as? [[String: Any]])?.first ?? settings
+        switch proto {
+        case "vless":
+            return .vless(try VLESSLink.parse(shareLink(from: ob, name: name)))
+        case "trojan":
+            guard let address = server["address"] as? String, let port = portOf(server),
+                  let pw = server["password"] as? String, !pw.isEmpty else { throw ServerLink.ParseError.bad("Неполные настройки Trojan") }
+            var c = URLComponents()
+            c.scheme = "trojan"
+            c.percentEncodedUser = pw.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+            c.host = hostPart(address); c.port = port
+            var q = streamQuery(stream)
+            if !q.contains(where: { $0.0 == "security" && $0.1 != "none" }) { q.removeAll { $0.0 == "security" }; q.append(("security", "none")) }
+            c.queryItems = q.map { URLQueryItem(name: $0.0, value: $0.1) }
+            guard let s = c.string else { throw ServerLink.ParseError.bad("Неполные настройки Trojan") }
+            return named(try ShareLink.parse(s))
+        case "shadowsocks":
+            guard let address = server["address"] as? String, let port = portOf(server),
+                  let method = server["method"] as? String, let pw = server["password"] as? String else {
+                throw ServerLink.ParseError.bad("Неполные настройки Shadowsocks")
+            }
+            let cred = Data("\(method):\(pw)".utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+            return named(try ShareLink.parse("ss://\(cred)@\(hostPart(address)):\(port)"))
+        case "vmess":
+            guard let vnext = (settings["vnext"] as? [[String: Any]])?.first, let address = vnext["address"] as? String,
+                  let port = portOf(vnext), let user = (vnext["users"] as? [[String: Any]])?.first,
+                  let id = user["id"] as? String else { throw ServerLink.ParseError.bad("Неполные настройки VMess") }
+            var o: [String: Any] = ["v": "2", "ps": name, "add": address, "port": port, "id": id,
+                                    "aid": (user["alterId"] as? Int) ?? 0, "scy": (user["security"] as? String) ?? "auto"]
+            for (k, v) in streamQuery(stream) {
+                switch k {
+                case "type": o["net"] = v
+                case "security": o["tls"] = v == "none" ? "" : v
+                case "headerType": o["type"] = v
+                case "serviceName": o["path"] = v
+                case "allowInsecure": o["allowInsecure"] = v
+                default: o[k] = v
+                }
+            }
+            let data = try JSONSerialization.data(withJSONObject: o)
+            return named(try ShareLink.parse("vmess://" + data.base64EncodedString()))
+        case "wireguard":
+            // Xray: secretKey, address [...], peers [{publicKey, endpoint "host:port", preSharedKey}], reserved, mtu.
+            guard let key = settings["secretKey"] as? String, let peer = (settings["peers"] as? [[String: Any]])?.first,
+                  let pub = peer["publicKey"] as? String, let endpoint = peer["endpoint"] as? String,
+                  let colon = endpoint.lastIndex(of: ":") else { throw ServerLink.ParseError.bad("Неполные настройки WireGuard") }
+            let address = (settings["address"] as? [String]) ?? ((settings["address"] as? String).map { [$0] } ?? [])
+            func enc(_ v: String) -> String { v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? v }
+            var link = "wireguard://\(enc(key))@\(endpoint[..<colon]):\(endpoint[endpoint.index(after: colon)...])"
+            link += "?publickey=\(enc(pub))&address=\(enc(address.joined(separator: ",")))"
+            if let psk = peer["preSharedKey"] as? String, !psk.isEmpty { link += "&presharedkey=\(enc(psk))" }
+            if let r = settings["reserved"] as? [Int], r.count == 3 { link += "&reserved=\(r.map(String.init).joined(separator: ","))" }
+            if let m = settings["mtu"] as? Int { link += "&mtu=\(m)" }
+            return named(try ShareLink.parse(link))
+        default: // hysteria2, or Xray's "hysteria" with version 2
+            if proto == "hysteria", (settings["version"] as? Int ?? 2) != 2 { throw ServerLink.ParseError.notSupported(ServerLink.unsupportedText("hysteria")) }
+            let hy = (settings["servers"] as? [[String: Any]])?.first ?? settings
+            guard let address = hy["address"] as? String, let port = portOf(hy) else { throw ServerLink.ParseError.bad("Неполные настройки Hysteria2") }
+            let pw = (hy["password"] as? String) ?? (hy["auth"] as? String)
+                ?? ((stream["hysteriaSettings"] as? [String: Any])?["auth"] as? String) ?? ""
+            var c = URLComponents()
+            c.scheme = "hysteria2"
+            c.percentEncodedUser = pw.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+            c.host = hostPart(address); c.port = port
+            c.queryItems = streamQuery(stream).filter { ["sni", "alpn", "allowInsecure"].contains($0.0) }.map { URLQueryItem(name: $0.0, value: $0.1) }
+            guard let s = c.string else { throw ServerLink.ParseError.bad("Неполные настройки Hysteria2") }
+            return named(try ShareLink.parse(s))
+        }
+    }
+
+    /// Share-link parameters (type, security, sni, fp, alpn, reality, transport) from Xray streamSettings.
+    static func streamQuery(_ stream: [String: Any]) -> [(String, String)] {
         let network = (stream["network"] as? String ?? "tcp").lowercased()
         let security = (stream["security"] as? String ?? "none").lowercased()
         var q: [(String, String)] = [("type", network == "raw" ? "tcp" : network), ("security", security)]
-        if let enc = user["encryption"] as? String { q.append(("encryption", enc)) }
-        if let flow = user["flow"] as? String, !flow.isEmpty { q.append(("flow", flow)) }
-
         if security == "reality", let rs = stream["realitySettings"] as? [String: Any] {
             if let v = rs["serverName"] as? String { q.append(("sni", v)) }
             if let v = rs["publicKey"] as? String ?? rs["password"] as? String { q.append(("pbk", v)) }
@@ -156,6 +261,26 @@ enum Subscription {
             if let t = ((stream["tcpSettings"] as? [String: Any])?["header"] as? [String: Any])?["type"] as? String { q.append(("headerType", t)) }
         default: break
         }
+        return q
+    }
+
+    /// Rebuilds the vless:// link an Xray outbound stands for, so it goes through the same checks as a pasted link.
+    static func shareLink(from ob: [String: Any], name: String) throws -> String {
+        let settings = ob["settings"] as? [String: Any] ?? [:]
+        var server = settings
+        var user: [String: Any] = settings
+        if let vnext = (settings["vnext"] as? [[String: Any]])?.first {
+            server = vnext
+            user = (vnext["users"] as? [[String: Any]])?.first ?? [:]
+        }
+        guard let address = server["address"] as? String, !address.isEmpty else { throw VLESSLink.ParseError.noHost }
+        guard let port = (server["port"] as? Int) ?? (server["port"] as? String).flatMap(Int.init) else { throw VLESSLink.ParseError.badPort }
+        guard let id = user["id"] as? String, !id.isEmpty else { throw VLESSLink.ParseError.badUUID }
+
+        let stream = ob["streamSettings"] as? [String: Any] ?? [:]
+        var q = streamQuery(stream)
+        if let enc = user["encryption"] as? String { q.append(("encryption", enc)) }
+        if let flow = user["flow"] as? String, !flow.isEmpty { q.append(("flow", flow)) }
 
         var c = URLComponents()
         c.scheme = "vless"
@@ -243,15 +368,17 @@ enum Subscription {
 extension Subscription {
     /// Same server = same address, user, keys and transport (the panel may rename it).
     static func serverKey(_ l: VLESSLink) -> String {
-        let transport: String
-        switch l.transport {
-        case .tcp: transport = "tcp"
-        case .ws(let path, _, _): transport = "ws:" + path
-        case .grpc(let service): transport = "grpc:" + service
-        case .http(let path, _): transport = "http:" + path
-        case .httpUpgrade(let path, _): transport = "httpupgrade:" + path
+        [l.host, String(l.port), l.uuid, l.sni ?? "", l.publicKey ?? "", l.shortID ?? "", transportKey(l.transport)].joined(separator: "|")
+    }
+
+    static func transportKey(_ t: VLESSLink.Transport) -> String {
+        switch t {
+        case .tcp: return "tcp"
+        case .ws(let path, _, _): return "ws:" + path
+        case .grpc(let service): return "grpc:" + service
+        case .http(let path, _): return "http:" + path
+        case .httpUpgrade(let path, _): return "httpupgrade:" + path
         }
-        return [l.host, String(l.port), l.uuid, l.sni ?? "", l.publicKey ?? "", l.shortID ?? "", transport].joined(separator: "|")
     }
 
     /// The key before transport was part of it: hashes stored back then (deleted servers, listings) still match.

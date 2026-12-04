@@ -3,203 +3,403 @@ import AppKit
 
 @main
 struct LanesApp: App {
-    @StateObject private var model: AppModel
+    @State private var model: AppModel
 
     init() {
         Theme.registerBundledFonts()
-        _model = StateObject(wrappedValue: AppModel())
+        _model = State(initialValue: AppModel())
+        // The Dock keeps an old icon cached per path; the running tile always shows the bundle's current one.
+        DispatchQueue.main.async {
+            if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"), let icon = NSImage(contentsOf: url) {
+                NSApplication.shared.applicationIconImage = icon
+            }
+        }
     }
 
     var body: some Scene {
         Window("Lanes", id: "main") {
             RootView()
-                .environmentObject(model)
-                .frame(minWidth: 1180, minHeight: 760)
+                .environment(model)
+                .frame(minWidth: 1000, minHeight: 850)
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: 1180, height: 880)
+        .commands {
+            // Temporary: lets the owner compare the intro animations and keep one.
+            CommandMenu(L("Заставка")) {
+                ForEach(SplashStyle.allCases, id: \.rawValue) { st in
+                    Button(L(st.title)) {
+                        UserDefaults.standard.set(st.rawValue, forKey: SplashStyle.key)
+                        NotificationCenter.default.post(name: LanesSplashModifier.replay, object: st)
+                    }
+                }
+            }
+        }
 
         MenuBarExtra {
-            MenuBarView().environmentObject(model).preferredColorScheme(.dark)
+            MenuBarView().environment(model).preferredColorScheme(.dark)
         } label: {
-            MenuBarLabel().environmentObject(model)
+            MenuBarLabel().environment(model)
         }
         .menuBarExtraStyle(.window)
     }
 }
 
+/// Top bar (wordmark), the screen, the bottom tab bar (which carries the alert when something needs attention).
 struct RootView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
+    /// Every view is rebuilt when the language changes, so all `L(…)` texts switch at once.
+    @AppStorage(Lang.key) private var lang = "ru"
+    /// The screen on show. Follows `model.section` with a slide, the way the tabs are ordered.
+    @State private var shown: Section?
+    /// Screens built so far. They stay alive once built (hidden off to the side), so switching tabs only slides
+    /// ready views instead of building a whole screen mid-animation. All tabs are prebuilt under the splash.
+    @State private var built: Set<Section> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static func order(_ s: Section) -> Int {
+        switch s {
+        case .overview: return 0
+        case .apps: return 1
+        case .sites: return 2
+        case .exits: return 3
+        case .system: return 4
+        case .log: return 5
+        }
+    }
+
+    /// Tabs of a mode: the simple mode has only its hub («Главная») and Settings.
+    static func tabs(_ mode: AppMode?) -> [Section] { mode == .simple ? SimpleTabBar.tabs : Section.tabs }
 
     var body: some View {
-        HStack(spacing: Theme.gap) {
-            SidebarView().zIndex(1)   // above the overview's ambient glow, which may bleed this way
-            Group {
-                switch model.section {
-                case .overview: OverviewView()
-                case .apps: AppsView()
-                case .sites: SitesView()
-                case .exits: ExitsView()
-                case .log: LogView()
-                case .system: SystemView()
+        let mode = model.appMode
+        let current = shown ?? model.section
+        let tabs = Self.tabs(mode)
+        VStack(spacing: 0) {
+            TopBar().zIndex(1)
+            if mode == nil, model.legacy != nil {
+                // First run after an earlier Lanes: bring its settings over (or not) before the mode is picked.
+                LegacyImportView()
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else if mode == nil {
+                // First run: the mode is picked before anything else (the splash covers this until it is done).
+                ModeChooser { choose($0) }
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else {
+                ZStack {
+                    ForEach(built.union([current]).filter { tabs.contains($0) || $0 == .log }.sorted { Self.order($0) < Self.order($1) }, id: \.self) { s in
+                        let on = s == current
+                        screen(s, mode: mode)
+                            // A little air above the screens that have no card frame of their own.
+                            .padding(.top, s == .overview ? 0 : 10)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .offset(x: on || reduceMotion ? 0 : (Self.order(s) < Self.order(current) ? -140 : 140))
+                            .opacity(on ? 1 : 0)
+                            .allowsHitTesting(on)
+                            .accessibilityHidden(!on)
+                            .environment(\.screenActive, on)
+                            .zIndex(on ? 1 : 0)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(Theme.gap)
+                .clipped()   // the overview's ambient glow and the sliding screens stay inside the content area
+                .onChange(of: model.section) { _, new in
+                    built.insert(new)
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.45, dampingFraction: 0.92)) { shown = new }
+                }
+                .onChange(of: model.appMode) { _, m in
+                    // A screen the other mode does not have: back to its first tab.
+                    if !Self.tabs(m).contains(model.section) && model.section != .log { model.section = .overview }
+                    Task { await prebuild(Self.tabs(m)) }
+                }
+                .task {
+                    built.insert(model.section)
+                    // Build the other tabs right away, behind the splash, one per frame or so.
+                    await prebuild(Self.tabs(model.appMode))
+                }
+                .transition(.opacity)
+                Group {
+                    if mode == .simple { SimpleTabBar() } else { TabBar() }
+                }
+                .zIndex(1)
+                .transition(.opacity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(Theme.gap)
-        .padding(.top, 18)
         .background(Theme.bg)
         .foregroundStyle(Theme.text)
         .ignoresSafeArea()
+        .id(lang)
+        .overlay {
+            // Each mode has its own tour; none over the mode chooser.
+            switch mode {
+            case .advanced: OnboardingOverlay()
+            case .simple: SimpleTourOverlay()
+            case nil: EmptyView()
+            }
+        }
+        .lanesSplash(isReady: model.helperStatus != nil || !model.helperInstalled)
+    }
+
+    private func prebuild(_ tabs: [Section]) async {
+        for tab in tabs where !built.contains(tab) {
+            try? await Task.sleep(for: .milliseconds(120))
+            built.insert(tab)
+        }
+    }
+
+    /// The chooser fades out and the chosen mode's screens fade in; its tour starts by itself.
+    private func choose(_ mode: AppMode) {
+        model.section = .overview
+        withAnimation(.smooth(duration: 0.5)) { _ = model.setAppMode(mode) }
+    }
+
+    @ViewBuilder private func screen(_ s: Section, mode: AppMode?) -> some View {
+        switch s {
+        case .overview: if mode == .simple { SimpleView() } else { OverviewView() }
+        case .apps: AppsView()
+        case .sites: SitesView()
+        case .exits: ExitsView()
+        case .log: LogView()
+        case .system: SystemView()
+        }
     }
 }
 
-struct SidebarView: View {
-    @EnvironmentObject var model: AppModel
+/// Slim row in the title bar area, right of the window buttons: the wordmark.
+/// The title-bar strip, shared with the window's traffic-light buttons. Empty: the wordmark lives in the tab bar's
+/// bottom-left corner (`TabBarBrand`).
+struct TopBar: View {
+    var body: some View {
+        Color.clear.frame(height: 30)
+    }
+}
+
+/// Mark and wordmark for the tab bar's bottom-left corner.
+struct TabBarBrand: View {
+    var body: some View {
+        HStack(spacing: 11) {
+            // The mark draws its glow past its frame; the bar has room for it (no clipping).
+            LanesMark(size: 24)
+            Text("LANES").font(Theme.display(20, .semibold)).tracking(2.5)
+        }
+        // The window's rounded bottom edge eats the last points of the bar: 3 pt up looks centred (picked by eye
+        // between 2 and 4 pt).
+        .offset(y: -3)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Lanes")
+    }
+}
+
+/// Bottom navigation: icon over a short label, the active tab in accent with a glowing line on its top edge.
+/// The wordmark sits in the bottom-left corner; when something needs attention, a pulsing red alert sits in the
+/// bottom-right one (see `TabBarAlert`).
+struct TabBar: View {
+    @Environment(AppModel.self) var model
+    /// When the protection failure was first seen: short gaps (the engine is starting) are not worth an alert.
+    @State private var troubleSince: Date?
+
+    @Namespace private var indicator
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.accent)
-                    .shadow(color: Theme.accent.opacity(0.6), radius: 6)
-                Text("LANES").font(Theme.display(22, .semibold)).tracking(2)
-            }
-            .padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 22)
-
-            VStack(spacing: 2) {
-                ForEach(Section.allCases) { section in
-                    Button { model.section = section } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: section.icon).font(.system(size: 12)).frame(width: 16)
-                            Text(section.title.uppercased()).font(Theme.ui(11, .semibold)).tracking(1)
-                            Spacer()
-                            if let n = badge(section), n > 0 {
-                                Text("\(n)").font(Theme.display(11)).foregroundStyle(Theme.text2)
-                            }
-                            if section == .system && !model.helperInstalled {
-                                StatusDot(tone: .blocked)
-                            }
-                        }
-                        .foregroundStyle(model.section == section ? Theme.accent : Theme.text2)
-                        .padding(.horizontal, 12).frame(height: 34)
-                        .background(model.section == section ? Theme.accent.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
-                        .overlay(alignment: .leading) {
-                            if model.section == section {
-                                Rectangle().fill(Theme.accent).frame(width: 2, height: 16).shadow(color: Theme.accent, radius: 4)
-                            }
-                        }
-                        .contentShape(Rectangle())
+        let issue = TabBarAlert.issue(model: model, troubleSince: troubleSince)
+        GeometryReader { geo in
+            // Room kept on each side of the tabs for the corners: the wordmark, and the alert while it shows.
+            let side = issue == nil ? TourTabBarLayout.sidePadding : TourTabBarLayout.alertSidePadding
+            // Tabs share a centred strip, so on a wide window they stay a thumb's reach apart, like a phone tab bar.
+            let strip = max(0, min(TourTabBarLayout.stripMaxWidth, geo.size.width - side * 2))
+            ZStack(alignment: .leading) {
+                TabBarBrand().padding(.leading, TabBarAlert.cornerInset)
+                HStack(spacing: 0) {
+                    ForEach(Section.tabs) { tab in
+                        TabBarItem(tab: tab, active: model.section == tab || (tab == .system && model.section.isSettings),
+                                   alert: tab == .system && (!model.helperInstalled || model.helperOutdated),
+                                   indicator: indicator) { model.section = tab }
                     }
-                    .buttonStyle(.plain)
+                }
+                .frame(width: strip)
+                .frame(maxWidth: .infinity)
+                if let issue {
+                    TabBarAlert(issue: issue)
+                        .frame(width: max(0, (geo.size.width - strip) / 2 - 22), alignment: .trailing)
+                        .padding(.trailing, TabBarAlert.cornerInset)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
-            .padding(.horizontal, 8)
-
-            SidebarAlert().padding(.horizontal, 10).padding(.top, 16)
-
-            Spacer()
+            .frame(height: geo.size.height)
+            .animation(.spring(response: 0.42, dampingFraction: 0.86), value: model.section)
         }
-        .frame(width: 220)
-        .frame(maxHeight: .infinity)
-        .background(Theme.panel, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(Theme.line, lineWidth: 1))
+        .frame(height: 58)
+        .frame(maxWidth: .infinity)
+        .background(Theme.panel)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+        .onChange(of: failure, initial: true) { _, f in troubleSince = f == nil ? nil : (troubleSince ?? Date()) }
     }
-
-    private func badge(_ s: Section) -> Int? {
-        switch s {
-        case .apps: return model.plan.apps.count
-        case .sites: return model.plan.sites.count
-        case .exits: return model.plan.exits.count
-        default: return nil
-        }
-    }
-}
-
-/// Shown under the navigation only when something needs attention; opens «Система».
-struct SidebarAlert: View {
-    @EnvironmentObject var model: AppModel
-    /// When the failure was first seen: short gaps (the engine is starting) are not worth an alert.
-    @State private var troubleSince: Date?
 
     private var failure: String? {
         if case .failed(let message) = model.protection { return message }
         return nil
     }
+}
 
-    private struct Issue { var title: String; var detail: String?; var color: Color; var tooltip: String }
+private struct TabBarItem: View {
+    var tab: Section
+    var active: Bool
+    var alert = false
+    var indicator: Namespace.ID
+    var action: () -> Void
+    @State private var hover = false
 
-    private var issue: Issue? {
-        if !model.helperInstalled {
-            return Issue(title: "Служба не установлена · подключение не защищено", color: Theme.danger, tooltip: ProtectionState.noHelper.hint)
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 17, weight: active ? .semibold : .regular))
+                    .frame(height: 20)
+                    .shadow(color: active ? Theme.accent.opacity(0.55) : .clear, radius: 6)
+                    .overlay(alignment: .topTrailing) {
+                        if alert { StatusDot(tone: .blocked).offset(x: 6, y: -2) }
+                    }
+                Text(tab.tabTitle.uppercased()).font(Theme.ui(9.5, .semibold)).tracking(0.9)
+            }
+            .foregroundStyle(active ? Theme.accent : (hover ? Theme.text : Theme.text2))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) {
+                if active { TabIndicator().matchedGeometryEffect(id: "tabIndicator", in: indicator) }
+            }
+            .contentShape(Rectangle())
         }
-        if let message = failure, let t = troubleSince, Date().timeIntervalSince(t) > 8 {
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .accessibilityLabel(tab.tabTitle)
+        .accessibilityValue(alert ? L("требует внимания") : "")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// The lit edge over the active tab: almost the tab's width, brightest in the middle and fading towards the ends,
+/// with a soft glow spilling down onto the tab.
+private struct TabIndicator: View {
+    var body: some View {
+        let fade = LinearGradient(stops: [.init(color: Theme.accent.opacity(0), location: 0),
+                                          .init(color: Theme.accent, location: 0.5),
+                                          .init(color: Theme.accent.opacity(0), location: 1)],
+                                  startPoint: .leading, endPoint: .trailing)
+        ZStack(alignment: .top) {
+            // Glow under the line, also fading to the sides.
+            Rectangle()
+                .fill(LinearGradient(colors: [Theme.accent.opacity(0.14), Theme.accent.opacity(0)], startPoint: .top, endPoint: .bottom))
+                .frame(height: 30)
+                .mask(LinearGradient(colors: [.clear, .black, .clear], startPoint: .leading, endPoint: .trailing))
+            Rectangle().fill(fade).frame(height: 2)
+                .shadow(color: Theme.accent.opacity(0.7), radius: 4)
+        }
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Bottom-left corner of the tab bar: a pulsing red dot and a short caps line when protection needs attention.
+/// The full text is in the tooltip; a click opens Settings.
+struct TabBarAlert: View {
+    struct Issue: Equatable {
+        /// Short caps line for the corner.
+        var short: String
+        /// The full title (and detail) for the tooltip and VoiceOver.
+        var title: String
+        var detail: String?
+        var tooltip: String
+    }
+
+    /// Very bright red, brighter than `Theme.danger`, so the corner reads at a glance.
+    static let red = Color(hex: 0xFF2E4D)
+    /// Distance from the window edge to the wordmark (left) and to the alert (right).
+    static let cornerInset: CGFloat = 20
+
+    static func issue(model: AppModel, troubleSince: Date?) -> Issue? {
+        if !model.helperInstalled {
+            return Issue(short: "Служба не установлена", title: "Служба не установлена · подключение не защищено", tooltip: ProtectionState.noHelper.hint)
+        }
+        if case .failed(let message) = model.protection, let t = troubleSince, model.now.timeIntervalSince(t) > 8 {
             if model.desired.engine && !model.engineRunning && message == "Движок не отвечает" {
                 // pf still loaded means nothing leaks past the dead engine: "closed", not "unprotected".
                 let sealed = model.helperStatus?.killSwitch == true
-                return Issue(title: "Движок не отвечает" + (sealed ? " · интернет закрыт" : " · подключение не защищено"),
-                             color: sealed ? Theme.warning : Theme.danger, tooltip: message)
+                return Issue(short: "Движок не отвечает",
+                             title: sealed ? "Движок не отвечает · интернет закрыт" : "Движок не отвечает · подключение не защищено",
+                             tooltip: message)
             }
-            return Issue(title: Self.short(message), color: Theme.danger, tooltip: message)
+            return Issue(short: shortFailure(message), title: short(L(message)), tooltip: message)
         }
         if model.helperOutdated {
-            return Issue(title: "Подключение может быть не защищено", detail: "Обновите службу", color: Theme.danger, tooltip: model.helperOutdatedText)
+            return Issue(short: "Обновите службу", title: "Подключение может быть не защищено", detail: "Обновите службу", tooltip: model.helperOutdatedText)
         }
         return nil
+    }
+
+    /// A few words for the corner, by the kind of failure.
+    static func shortFailure(_ message: String) -> String {
+        if message == AppModel.staleText { return "Служба не отвечает" }
+        if message.hasPrefix("Трафик идёт мимо туннеля") { return "Трафик мимо туннеля" }
+        if message.hasPrefix("Kill switch не загрузился") { return "Kill switch не загрузился" }
+        return "Защита не работает"
     }
 
     /// First clause of a model message: "Трафик идёт мимо туннеля: другой VPN…" → "Трафик идёт мимо туннеля".
     static func short(_ message: String) -> String {
         let cut = [": ", ". "].compactMap { message.range(of: $0)?.lowerBound }.min()
         let head = cut.map { String(message[..<$0]) } ?? message
-        return head.count > 70 ? String(head.prefix(68)) + "…" : head
+        return head.count > 90 ? String(head.prefix(88)) + "…" : head
     }
 
-    @State private var pulse = false
+    @Environment(AppModel.self) var model
+    var issue: Issue
+    @State private var hover = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
-            if let issue {
-                Button { model.section = .system } label: {
-                    HStack(alignment: .top, spacing: 9) {
-                        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(issue.color)
-                            .shadow(color: issue.color.opacity(0.7), radius: 5)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(issue.title).font(Theme.ui(11, .bold)).foregroundStyle(Theme.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let detail = issue.detail {
-                                Text(detail).font(Theme.ui(10, .medium)).foregroundStyle(issue.color)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(11)
-                    .background(issue.color.opacity(0.14), in: RoundedRectangle(cornerRadius: Theme.controlRadius + 1))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius + 1).strokeBorder(issue.color.opacity(0.75), lineWidth: 1))
-                    .shadow(color: issue.color.opacity(pulse ? 0.45 : 0.15), radius: pulse ? 12 : 6)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(issue.tooltip + "\nНажмите, чтобы открыть «Система».")
-                .accessibilityLabel("Внимание: \(issue.title)\(issue.detail.map { ". \($0)" } ?? "")")
-                .accessibilityHint("Открывает вкладку «Система»")
-                .onAppear {
-                    guard !reduceMotion else { return }
-                    withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { pulse = true }
-                }
+        Button { model.section = .system } label: {
+            // In the bottom-right corner: the text reads towards the pulsing dot at the window's edge.
+            HStack(spacing: 8) {
+                Text(L(issue.short).uppercased())
+                    .font(Theme.ui(10, .bold)).tracking(0.9)
+                    .foregroundStyle(Self.red)
+                    .shadow(color: Self.red.opacity(0.55), radius: 5)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(2).truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .opacity(hover ? 0.8 : 1)
+                PulsingDot(color: NSColor(Self.red), pulsing: !reduceMotion)
+                    .frame(width: 34, height: 34)
+                    .padding(-10)
+                    .allowsHitTesting(false)
             }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
         }
-        .onChange(of: failure, initial: true) { _, f in troubleSince = f == nil ? nil : (troubleSince ?? Date()) }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(helpText)
+        .accessibilityLabel(spoken)
+        .accessibilityHint(L("Открывает настройки"))
+    }
+
+    private var helpText: String {
+        let detail = issue.detail.map { " · " + L($0) } ?? ""
+        return L(issue.title) + detail + "\n" + L(issue.tooltip) + "\n" + L("Нажмите, чтобы открыть настройки.")
+    }
+
+    private var spoken: String {
+        let detail = issue.detail.map { ". " + L($0) } ?? ""
+        return L("Внимание") + ": " + L(issue.title) + detail
     }
 }
 
 /// Compact kill switch for the menu bar popover: a label and a switch, details in the tooltip.
 struct KillSwitchToggle: View {
     static let helpText = "Закрывает интернет, когда движок выключен. Пока движок включён, мимо него ничего не уходит и без этого переключателя."
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
 
     var body: some View {
         let on = model.desired.killSwitch
@@ -208,31 +408,29 @@ struct KillSwitchToggle: View {
                 .font(.system(size: 12)).foregroundStyle(on ? Theme.accent : Theme.text2)
             Text("KILL SWITCH").font(Theme.ui(10, .bold)).tracking(0.8)
             Spacer()
-            Toggle("Kill switch", isOn: Binding(get: { on }, set: { model.setKillSwitch($0) }))
+            Toggle("Kill switch", isOn: Binding(get: { on }, set: { model.setKillSwitch($0, from: .menuBar) }))
                 .labelsHidden()
                 .toggleStyle(.switch).tint(Theme.accent).controlSize(.mini)
                 .disabled(!model.helperInstalled)
         }
-        .help(Self.helpText)
+        .help(L(Self.helpText))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Kill switch")
-        .accessibilityValue(on ? "включён" : "выключен")
+        .accessibilityValue(L(on ? "включён" : "выключен"))
     }
 }
 
 struct MenuBarLabel: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: {
-                switch model.protection {
-                case .working: return "shield.lefthalf.filled"
-                case .blockedByKillSwitch: return "xmark.shield"
-                case .failed: return "exclamationmark.shield"
-                default: return "shield.slash"
-                }
-            }())
-            if model.protectionOK { Text("\(model.plan.apps.count)") }
+            switch model.protection {
+            case .blockedByKillSwitch: Image(systemName: "xmark.shield")
+            case .failed: Image(systemName: "exclamationmark.shield")
+            default: Image(nsImage: LanesMark.menuBarImage(on: model.protection == .working))
+            }
+            // The number of app rules; the simple mode has none, so it shows just the mark.
+            if model.protectionOK && !model.isSimple { Text("\(model.plan.apps.count)") }
         }
         // Always on screen, so it notices protection turning on/off from anywhere.
         .tracksProtectionClock()
@@ -240,52 +438,54 @@ struct MenuBarLabel: View {
 }
 
 struct MenuBarView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(Lang.key) private var lang = "ru"
 
     var body: some View {
+        content.id(lang)
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("LANES").font(Theme.display(16, .semibold)).tracking(1.5)
+                HStack(spacing: 7) {
+                    LanesMark(size: 16)
+                    Text("LANES").font(Theme.display(16, .semibold)).tracking(1.5)
+                }
                 Spacer()
                 Button {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 } label: {
                     HStack(spacing: 4) {
-                        Text("Открыть Lanes").font(Theme.ui(10, .semibold))
+                        Text(L("Открыть Lanes")).font(Theme.ui(10, .semibold))
                         Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .bold))
                     }
                     .foregroundStyle(Theme.text2)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Открыть окно Lanes")
+                .help(L("Открыть окно Lanes"))
             }
             PowerHero(size: 60, compact: true)
             ComponentStrip()
-            HStack(spacing: 8) {
-                stat("Приложений", "\(model.plan.apps.count)")
-                stat("Трафик · час", OverviewView.bytes(Double(model.bytesLastHour)))
-                stat("Соединений", "\(model.liveConnections)")
-            }
-            Divider1()
-            ForEach(model.orderedExits) { e in
-                let h = model.health[e.id]
-                HStack(spacing: 8) {
-                    ExitChip(exit: e, size: 22)
-                    Text(e.shownName).font(Theme.ui(12, .medium)).lineLimit(1)
-                    if e.isGroup { AutoBadge() }
-                    Spacer()
-                    Text(h?.ip ?? "—").font(Theme.mono(10)).foregroundStyle(Theme.text2)
-                    StatusDot(tone: h?.tone ?? .neutral)
-                }
-            }
-            if model.plan.exits.isEmpty {
-                Text("Выходов пока нет").font(Theme.ui(11)).foregroundStyle(Theme.text2)
-            }
-            Divider1()
+            trafficBlock
             KillSwitchToggle()
+            Divider1()
+            VStack(alignment: .leading, spacing: 4) {
+                // 8 pt from the divider above (12 − 4) and 8 pt to the first row below (4 + 4): centred between them.
+                exitsHeader.padding(.bottom, 4)
+                if case .exit = model.effectiveDefaultTarget {} else { defaultNote }
+                VStack(spacing: 2) {
+                    ForEach(menuExits) { exitRow($0) }
+                }
+                .padding(.horizontal, -6)
+            }
+            .padding(.top, -4)
+            if model.plan.exits.isEmpty {
+                Text(L("Серверов пока нет")).font(Theme.ui(11)).foregroundStyle(Theme.text2)
+            }
         }
         .padding(14)
         .frame(width: 340)
@@ -293,15 +493,124 @@ struct MenuBarView: View {
         .background(Theme.bg)
     }
 
-    private func stat(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            CapsLabel(text: label, size: 8)
-            Text(value).font(Theme.display(17, .medium)).lineLimit(1)
+    // MARK: Traffic: two numbers left, the last 5 minutes as a graph right
+
+    private var trafficBlock: some View {
+        let series = model.series(nil, last: 300)
+        let now = series.last ?? 0
+        return HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                stat(L("Сейчас"), OverviewView.rate(now))
+                stat(L("За час"), OverviewView.bytes(Double(model.bytesLastHour)))
+            }
+            .frame(width: 96, alignment: .leading)
+            Rectangle().fill(Theme.line).frame(width: 1, height: 64)
+            Sparkline(values: series.count > 1 ? series : [0, 0], color: now > 0 ? Theme.accent : Theme.axis)
+                .frame(height: 56)
+                .frame(maxWidth: .infinity)
+                .help(L("Трафик через серверы за 5 минут"))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(L("Через серверы сейчас") + ": " + OverviewView.rate(now))
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .background(Theme.panel, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    private func stat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            CapsLabel(text: label, size: 8)
+            Text(value).font(Theme.display(15, .medium)).monospacedDigit().lineLimit(1)
+        }
+    }
+
+    // MARK: Exits
+
+    @State private var checking = false
+
+    private var exitsHeader: some View {
+        HStack(spacing: 8) {
+            CapsLabel(text: "Серверы", size: 9)
+            Spacer()
+            Button {
+                model.trace("нажато «Проверить» в меню")
+                model.checkAll()
+                checking = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { checking = false }
+            } label: {
+                // The same green «Обновить» as on the dashboard's servers card.
+                HStack(spacing: 5) {
+                    if checking {
+                        ProgressView().controlSize(.mini).tint(Theme.accent).frame(width: 11, height: 11)
+                    } else {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 9, weight: .bold))
+                    }
+                    Text(L("Обновить").uppercased()).font(Theme.ui(9, .semibold)).tracking(1).lineLimit(1)
+                }
+                .foregroundStyle(checking ? Theme.text2 : Theme.accent)
+                .padding(.horizontal, 8).frame(height: 22)
+                .background(Theme.accent.opacity(checking ? 0 : 0.06), in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(checking ? Theme.line : Theme.accent.opacity(0.35), lineWidth: 1))
+                .fixedSize()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(checking || !model.engineRunning)
+            .help(L("Проверить связь со всеми серверами"))
+        }
+    }
+
+    /// The simple mode lists its auto group first, then the servers; a click there sends all traffic through that row.
+    private var menuExits: [ExitProfile] {
+        guard model.isSimple else { return model.orderedExits }
+        return (model.simpleGroupExit.map { [$0] } ?? []) + model.orderedExits.filter { !$0.isGroup }
+    }
+
+    /// Shown when the default route is not an exit (direct or block), so it is still clear where traffic goes.
+    private var defaultNote: some View {
+        HStack(spacing: 6) {
+            TargetGlyph(target: model.effectiveDefaultTarget, size: 16)
+            Text(L("Основной маршрут") + ": " + model.targetLabel(model.effectiveDefaultTarget).withoutFlags)
+                .font(Theme.ui(11, .medium)).foregroundStyle(Theme.text2)
+        }
+    }
+
+    private func exitRow(_ e: ExitProfile) -> some View {
+        let h = model.health[e.id]
+        let main = model.effectiveDefaultTarget == .exit(e.id)
+        let pickable = model.isSimple && !main
+        return HStack(spacing: 8) {
+            ExitChip(exit: e, size: 22)
+            Text(e.shownName).font(Theme.ui(12, main ? .semibold : .medium)).lineLimit(1)
+            if main {
+                Text(L("основной")).font(Theme.ui(10, .semibold)).foregroundStyle(Theme.accent).fixedSize()
+            }
+            Spacer(minLength: 6)
+            Text(L(h?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—"))
+                .font(Theme.mono(10)).monospacedDigit().foregroundStyle(Theme.text2).fixedSize()
+            StatusDot(tone: h?.tone ?? .neutral)
+        }
+        .padding(.horizontal, 6).frame(height: 30)
+        .background {
+            if main {
+                RoundedRectangle(cornerRadius: 7).fill(Theme.accent.opacity(0.08))
+                RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard pickable else { return }
+            model.setSimpleTarget(e.id == SimpleMode.groupID ? .group : .exit(e.id))
+        }
+        .help([h?.ip, h.map { L($0.label) }].compactMap { $0 }.joined(separator: " · "))
+    }
+}
+
+/// App icons by bundle path: NSWorkspace builds a fresh image on every call, which made screens with many apps slow to draw.
+enum AppIconCache {
+    private static let cache = NSCache<NSString, NSImage>()
+    static func icon(_ path: String) -> NSImage {
+        if let img = cache.object(forKey: path as NSString) { return img }
+        let img = NSWorkspace.shared.icon(forFile: path)
+        cache.setObject(img, forKey: path as NSString)
+        return img
     }
 }
 
@@ -309,7 +618,7 @@ struct AppIcon: View {
     var path: String
     var size: CGFloat = 22
     var body: some View {
-        Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+        Image(nsImage: AppIconCache.icon(path))
             .resizable().interpolation(.high)
             .frame(width: size, height: size)
     }
@@ -318,50 +627,71 @@ struct AppIcon: View {
 /// Picks a route target, shared by apps, sites and the default route:
 /// a themed button (chip + name + chevron) that opens a dark list of exits.
 struct TargetMenu: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var current: RouteTarget?
     var allowUnset = false
     var unsetLabel = "По умолчанию"
+    /// Widest the name may get before it is cut with an ellipsis (tight rows pass less).
+    var maxLabelWidth: CGFloat = 170
+    /// `.field`: boxed control, only for the default-route picker. `.inline`: text + chevron, for rows and cards.
+    var style: Style = .inline
+    /// Fixed overall width (the name truncates inside, chevron at the right end); nil sizes to the name.
+    var width: CGFloat? = nil
     var onPick: (RouteTarget?) -> Void
     @State private var open = false
+    @State private var hover = false
+
+    enum Style { case field, inline }
+    /// Where the icon starts inside the `.field` style: a caps label above the menu starts here.
+    static let fieldContentInset: CGFloat = 5
 
     var body: some View {
         Button { open.toggle() } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: style == .inline ? 6 : 7) {
                 if let current {
-                    TargetGlyph(target: current, size: 18)
-                    Text(model.targetName(current).withoutFlags).font(Theme.ui(11, .semibold))
-                        .foregroundStyle(current == .block ? Theme.danger : Theme.text)
+                    TargetGlyph(target: current, size: style == .inline ? 16 : 18)
+                    Text(model.targetLabel(current).withoutFlags).font(Theme.ui(12, style == .inline ? .medium : .semibold))
+                        .foregroundStyle(current == .block ? Theme.danger : (current == .direct ? Theme.text2 : Theme.text))
                         .lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: 170, alignment: .leading)
+                        .frame(maxWidth: width == nil ? maxLabelWidth : .infinity, alignment: .leading)
                 } else {
-                    Text(unsetLabel).font(Theme.ui(11)).foregroundStyle(Theme.text2).lineLimit(1)
+                    Text(L(unsetLabel)).font(Theme.ui(12)).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: width == nil ? maxLabelWidth + 23 : .infinity, alignment: .leading)
                 }
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.text2)
+                    .opacity(style == .inline && !(hover || open) ? 0.55 : 1)
                     .rotationEffect(.degrees(open ? 180 : 0))
             }
-            .padding(.leading, current == nil ? 10 : 5).padding(.trailing, 10).frame(height: 28)
-            .background(Theme.field, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
-            .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius).strokeBorder(open ? Theme.accent.opacity(0.6) : Theme.line, lineWidth: 1))
+            .padding(.leading, style == .inline ? 6 : (current == nil ? Theme.fieldInset : Self.fieldContentInset)).padding(.trailing, style == .inline ? 6 : 10)
+            .frame(width: width, height: style == .inline ? 24 : 28)
+            .background {
+                if style == .field {
+                    RoundedRectangle(cornerRadius: Theme.controlRadius).fill(Theme.field)
+                    RoundedRectangle(cornerRadius: Theme.controlRadius).strokeBorder(open ? Theme.accent.opacity(0.6) : Theme.line, lineWidth: 1)
+                } else if hover || open {
+                    RoundedRectangle(cornerRadius: Theme.controlRadius).fill(Theme.field)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hover = $0 }
         .fixedSize()
         .popover(isPresented: $open, arrowEdge: .bottom) {
             TargetPickerList(current: current, allowUnset: allowUnset, unsetLabel: unsetLabel) { pick in
                 open = false
                 onPick(pick)
             }
-            .environmentObject(model)
+            .environment(model)
         }
-        .accessibilityLabel("Выход: \(current.map { model.targetName($0) } ?? unsetLabel)")
-        .accessibilityHint("Открывает список выходов")
+        .accessibilityLabel(L("Сервер") + ": " + (current.map { model.targetLabel($0) } ?? L(unsetLabel)))
+        .accessibilityHint(L("Открывает список серверов"))
     }
 }
 
 /// Flag chip for an exit, a small round icon for «напрямую» / «блокировать».
 struct TargetGlyph: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var target: RouteTarget
     var size: CGFloat = 18
 
@@ -384,7 +714,7 @@ struct TargetGlyph: View {
 
 /// The dark list inside the picker popover.
 private struct TargetPickerList: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var current: RouteTarget?
     var allowUnset: Bool
     var unsetLabel: String
@@ -398,14 +728,14 @@ private struct TargetPickerList: View {
                     Image(systemName: "arrow.turn.down.right").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.text2)
                         .frame(width: 22, height: 22)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(unsetLabel).font(Theme.ui(12, .semibold))
-                        Text(model.targetName(model.plan.defaultTarget).withoutFlags).font(Theme.ui(10)).foregroundStyle(Theme.text2).lineLimit(1)
+                        Text(L(unsetLabel)).font(Theme.ui(12, .semibold))
+                        Text(model.targetLabel(model.plan.defaultTarget).withoutFlags).font(Theme.ui(10)).foregroundStyle(Theme.text2).lineLimit(1)
                     }
                 }
                 Divider1()
             }
             if !model.plan.exits.isEmpty {
-                CapsLabel(text: "Выходы", size: 9).padding(.horizontal, 8)
+                CapsLabel(text: "Серверы", size: 9).padding(.horizontal, 8)
                 ScrollView {
                     VStack(spacing: 2) {
                         ForEach(model.orderedExits) { e in
@@ -413,10 +743,9 @@ private struct TargetPickerList: View {
                             row(key: e.id.uuidString, selected: current == .exit(e.id), action: { onPick(.exit(e.id)) }) {
                                 ExitChip(exit: e, size: 22)
                                 Text(e.shownName).font(Theme.ui(12, .semibold)).lineLimit(1)
-                                if e.isGroup { AutoBadge() }
                                 Spacer(minLength: 8)
                                 StatusDot(tone: h?.tone ?? .neutral, glow: false)
-                                Text(h?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—")
+                                Text(L(h?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—"))
                                     .font(Theme.display(11)).monospacedDigit().foregroundStyle(Theme.text2)
                                     .frame(minWidth: 40, alignment: .trailing)
                             }
@@ -427,12 +756,10 @@ private struct TargetPickerList: View {
                 .fixedSize(horizontal: false, vertical: true)
                 Divider1()
             }
-            HStack(spacing: 8) {
-                special(.direct, "Напрямую", Theme.text2, help: "Без выхода, с домашнего IP")
-                special(.block, "Блокировать", Theme.danger, help: "Не пускать в интернет")
-                Spacer(minLength: 0)
+            VStack(spacing: 2) {
+                special(.direct, L("Напрямую"), L("Без сервера, с домашнего IP"), Theme.text)
+                special(.block, L("Блокировать"), L("Не пускать в интернет"), Theme.danger)
             }
-            .padding(.horizontal, 6)
         }
         .padding(10)
         .frame(width: 300)
@@ -460,22 +787,67 @@ private struct TargetPickerList: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func special(_ target: RouteTarget, _ title: String, _ color: Color, help: String) -> some View {
-        let selected = current == target
-        return Button { onPick(target) } label: {
-            HStack(spacing: 5) {
-                if selected { Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)) }
-                Text(title.uppercased()).font(Theme.ui(10, .semibold)).tracking(0.6)
-            }
-            .foregroundStyle(color)
-            .padding(.horizontal, 10).frame(height: 24)
-            .background(color.opacity(selected ? 0.16 : (hovered == title ? 0.1 : 0.05)), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(color.opacity(selected ? 0.7 : 0.35), lineWidth: 1))
-            .contentShape(Rectangle())
+    /// «Напрямую» / «Блокировать» as ordinary list rows, same as the exits above them.
+    private func special(_ target: RouteTarget, _ title: String, _ note: String, _ color: Color) -> some View {
+        row(key: title, selected: current == target, action: { onPick(target) }) {
+            TargetGlyph(target: target, size: 22)
+            Text(title).font(Theme.ui(12, .semibold)).foregroundStyle(color).lineLimit(1)
+            Spacer(minLength: 8)
+            Text(note).font(Theme.ui(10)).foregroundStyle(Theme.text2).lineLimit(1)
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 ? title : (hovered == title ? nil : hovered) }
-        .help(help)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// The alert's red dot and its ripple, run by Core Animation. As a SwiftUI `repeatForever` it redrew the whole
+/// window every frame for as long as the alert was up.
+private struct PulsingDot: NSViewRepresentable {
+    var color: NSColor
+    var pulsing: Bool
+
+    final class DotView: NSView {
+        let ripple = CALayer(), dot = CALayer()
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            for l in [ripple, dot] { l.cornerRadius = 4; layer?.addSublayer(l) }
+            dot.shadowOffset = .zero
+            dot.shadowOpacity = 0.8
+            dot.shadowRadius = 4
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> DotView { DotView() }
+
+    func updateNSView(_ v: DotView, context: Context) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let r = CGRect(x: 13, y: 13, width: 8, height: 8)
+        v.ripple.frame = r
+        v.dot.frame = r
+        v.ripple.backgroundColor = color.withAlphaComponent(0.45).cgColor
+        v.dot.backgroundColor = color.cgColor
+        v.dot.shadowColor = color.cgColor
+        CATransaction.commit()
+
+        let running = v.ripple.animation(forKey: "pulse") != nil
+        if pulsing && !running {
+            let grow = CABasicAnimation(keyPath: "transform.scale")
+            grow.fromValue = 1.0; grow.toValue = 2.6
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1.0; fade.toValue = 0.0
+            let group = CAAnimationGroup()
+            group.animations = [grow, fade]
+            group.duration = 1.3
+            group.repeatCount = .infinity
+            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            v.ripple.add(group, forKey: "pulse")
+            v.ripple.opacity = 0
+        } else if !pulsing && running {
+            v.ripple.removeAnimation(forKey: "pulse")
+            v.ripple.opacity = 0
+        }
     }
 }

@@ -1,0 +1,40 @@
+import Foundation
+
+/// English for the import from an earlier Lanes (first run only) and HTTPS proxies.
+extension L10nTable {
+    static let migratePairs: [(String, String)] = [
+        ("Настройки прошлой версии", "Settings from an earlier version"),
+        ("На этом Mac стояла первая версия Lanes. Её серверы и правила для приложений можно перенести сюда.",
+         "The first version of Lanes was installed on this Mac. Its servers and app rules can be brought over."),
+        ("Lanes нашёл серверы и правила, оставшиеся от прошлой версии на этом Mac. Их можно оставить или начать с чистого листа.",
+         "Lanes found servers and rules left by an earlier version on this Mac. You can keep them or start from scratch."),
+        ("macOS спросит пароль от связки ключей: в ней первая версия хранила пароли серверов. Нажмите «Разрешить».",
+         "macOS will ask for your keychain password: the first version kept the server passwords there. Click “Allow”."),
+        ("Если начать с чистого листа, копия старых настроек всё равно останется в папке Lanes.",
+         "If you start from scratch, a copy of the old settings still stays in the Lanes folder."),
+        ("Не переносить", "Don’t bring over"),
+        ("Перенести", "Bring over"),
+        ("Начать с чистого листа", "Start from scratch"),
+        ("Оставить", "Keep"),
+        ("HTTPS-прокси · перенесётся", "HTTPS proxy · will be brought over"),
+        ("SOCKS5 поверх TLS · не поддерживается", "SOCKS5 over TLS · not supported"),
+        ("Приложения с правилами", "Apps with rules"),
+        ("Группы сайтов", "Site groups"),
+        ("Подписки", "Subscriptions"),
+        ("Старая версия оставила в системе свои сетевые расширения. Они могут мешать: в Системных настройках выключите расширения Lanes (Основные → Объекты входа и расширения → Сетевые расширения), а в разделе Сеть → Фильтры удалите фильтр Lanes.",
+         "The old version left its network extensions in the system. They may get in the way: in System Settings turn off the Lanes extensions (General → Login Items & Extensions → Network Extensions), and delete the Lanes filter under Network → Filters."),
+        ("Открыть настройки расширений", "Open extension settings"),
+        ("Перенесено из первой версии: серверов — %@, приложений — %@.", "Brought over from the first version: %@ servers, %@ apps."),
+        ("Это HTTPS-прокси: они работают в продвинутом режиме.", "These are HTTPS proxies: they work in the advanced mode."),
+        ("Из первой версии переносить нечего.", "There is nothing to bring over from the first version."),
+        ("Не перенесены (SOCKS5 поверх TLS движок не поддерживает): %@", "Not brought over (the engine does not support SOCKS5 over TLS): %@"),
+        ("Без пароля (введите его в карточке сервера): %@", "No password (enter it in the server card): %@"),
+        ("Начинаем с чистого листа. Копия прошлых настроек лежит в папке Lanes: %@", "Starting from scratch. A copy of the earlier settings is in the Lanes folder: %@"),
+        ("Настройки прошлой версии оставлены", "Settings from the earlier version kept"),
+        ("Настройки первой версии не перенесены", "Settings from the first version not brought over"),
+        ("Настройки прошлой версии убраны (копия: %@)", "Settings from the earlier version cleared (copy: %@)"),
+        ("Перенесены настройки первой версии: серверов %@, приложений %@", "Settings brought over from the first version: %@ servers, %@ apps"),
+        ("Для HTTPS-прокси нужна новая версия службы. Выполните ещё раз команду установки из Настроек (её можно скопировать там же), потом повторите.",
+         "HTTPS proxies need a newer service. Run the install command from Settings again (you can copy it there), then retry."),
+    ]
+}

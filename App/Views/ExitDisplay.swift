@@ -4,7 +4,7 @@ import SwiftUI
 
 extension ExitProfile {
     /// Name for places that already show the chip: flags dropped, and for auto groups the leading
-    /// "Авто:" too, since the «АВТО» badge says it. The stored name is untouched.
+    /// "Авто:" too. The stored name is untouched.
     var shownName: String {
         var n = name.withoutFlags
         if isGroup {
@@ -19,76 +19,45 @@ extension ExitProfile {
 }
 
 extension AppModel {
-    /// Auto group: "сейчас Нидерланды 2 · из 3", or "авто из 3 серверов" until the model knows the member in use.
-    func groupLine(_ e: ExitProfile) -> String {
-        let count = e.group?.count ?? 0
-        if let id = health[e.id]?.current, let m = exit(id) { return "сейчас \(m.shownName) · из \(count)" }
-        return e.serverForDisplay
+    /// `targetName` for the screen: «Напрямую» / «Блокировать» in the interface language, exit names as the user wrote them.
+    func targetLabel(_ t: RouteTarget) -> String {
+        if case .exit(let id) = t, exit(id) != nil { return targetName(t) }
+        return L(targetName(t))
+    }
+
+    /// The member an auto group uses right now (nil until the model knows it).
+    func groupMember(_ e: ExitProfile) -> ExitProfile? {
+        guard e.isGroup, let id = health[e.id]?.current else { return nil }
+        return exit(id)
+    }
+
+    /// Server line of a card or row: the server itself, or for an auto group the server of the member in use (empty until known).
+    func serverLine(_ e: ExitProfile) -> String {
+        guard e.isGroup else { return e.serverForDisplay }
+        return groupMember(e)?.serverForDisplay ?? ""
     }
 }
 
-/// Small «АВТО» mark for auto groups.
-struct AutoBadge: View {
-    var body: some View {
-        Text("АВТО").font(Theme.ui(8, .bold)).tracking(0.8)
-            .foregroundStyle(Theme.violet)
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(Theme.violet.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.violet.opacity(0.45), lineWidth: 1))
-            .fixedSize()
-            .accessibilityLabel("авто-группа")
-    }
-}
 
-// MARK: - Subscription logo
+// MARK: - Section glyphs
 
-/// The provider's own icon (fetched from the subscription host like site icons), otherwise a monogram tile.
-/// Only the host is used, never the full subscription URL.
-struct SubscriptionLogo: View {
-    var sub: SubscriptionInfo
-    var title: String
-    var size: CGFloat = 30
-    @ObservedObject private var cache = SiteIconCache.shared
+/// Icon tile at the start of a section header. Subscriptions get a data-centre rack in violet
+/// (the same tint as their usage strip); the provider's own logo is no longer fetched.
+struct SectionGlyph: View {
+    var symbol: String
+    var tint: Color = Theme.text2
+    var size: CGFloat = 26
 
-    private var domains: [String] {
-        guard let host = URL(string: sub.url)?.host, IPRange.normalize(host) == nil,
-              let d = DomainName.normalize(host) else { return [] }
-        let labels = d.split(separator: ".")
-        // "sub.provider.com" → also try "provider.com".
-        return labels.count > 2 ? [d, labels.dropFirst().joined(separator: ".")] : [d]
-    }
+    static let subscription = "server.rack"
 
     var body: some View {
-        let domains = self.domains
-        let icon = domains.first.flatMap { cache.icons[$0] }
-        let shape = RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-        ZStack {
-            if let icon {
-                let image = Image(nsImage: icon.image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                switch icon.style {
-                case .fullBleed:
-                    image.clipShape(shape).overlay(shape.strokeBorder(Theme.line, lineWidth: 1))
-                case .lightPlate:
-                    image.padding(size * 0.16).background(shape.fill(Theme.text))
-                case .darkPlate:
-                    image.padding(size * 0.16).background(shape.fill(Theme.field))
-                        .overlay(shape.strokeBorder(Theme.lineStrong, lineWidth: 1))
-                }
-            } else {
-                shape.fill(LinearGradient(colors: [Theme.accent.opacity(0.32), Theme.violet.opacity(0.16)],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .overlay(shape.strokeBorder(Theme.accent.opacity(0.6), lineWidth: 1))
-                    .overlay(Text(monogram).font(Theme.display(size * 0.52, .semibold)).foregroundStyle(Theme.text)
-                        .shadow(color: Theme.accent.opacity(0.5), radius: 4))
-                    .shadow(color: Theme.accent.opacity(0.2), radius: 6)
-            }
-        }
-        .frame(width: size, height: size)
-        .task(id: domains) { if !domains.isEmpty { cache.request(domains) } }
-        .accessibilityHidden(true)
-    }
-
-    private var monogram: String {
-        title.first(where: \.isLetter).map { String($0).uppercased() } ?? "•"
+        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.46, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(shape.fill(tint.opacity(0.10)))
+            .overlay(shape.strokeBorder(tint.opacity(0.35), lineWidth: 1))
+            .accessibilityHidden(true)
     }
 }

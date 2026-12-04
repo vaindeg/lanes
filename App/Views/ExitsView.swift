@@ -2,85 +2,127 @@ import SwiftUI
 import AppKit
 
 struct ExitsView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @State private var editing: ExitDraft?
+    /// The card or the section header being dragged (only one at a time).
     @State private var dragging: UUID?
+    @State private var draggingSection: String?
     // Section layout is a UI preference, kept out of AppModel: order, collapsed sections, custom names.
     @AppStorage("exitSections.order") private var orderRaw = ""
     @AppStorage("exitSections.collapsed") private var collapsedRaw = ""
     @AppStorage("exitSections.names") private var namesRaw = ""
     @State private var renaming: Block?
     @State private var newName = ""
+    /// Sections the tour opened to show what is inside; closed again when the tour ends.
+    @ObservedObject private var tour = TourCenter.shared
+    @State private var openedForTour: Set<String> = []
 
-    /// One titled block of exits: proxies, one subscription, VLESS links, auto groups.
+    /// One titled block of exits: proxies, one subscription, servers added by link, auto groups.
     struct Block: Identifiable {
         let id: String          // "proxy", "vless", "groups" or "sub-<uuid>"
         let defaultTitle: String
         let exits: [ExitProfile]
         let sub: SubscriptionInfo?
+
+        var symbol: String {
+            if sub != nil { return SectionGlyph.subscription }
+            switch id {
+            case "proxy": return "network"
+            case "groups": return "arrow.triangle.2.circlepath"
+            default: return "link"
+            }
+        }
+        /// Section glyph tint: subscriptions gold, auto groups violet, the rest accent.
+        var tint: Color { sub != nil ? Theme.gold : id == "groups" ? Theme.violet : Theme.accent }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.gap) {
-            ScreenHeader(title: "Выходы",
-                         trailing: AnyView(HStack {
-                             Button("Проверить все") { model.trace("нажато «Проверить все»"); model.checkAll() }
-                                 .buttonStyle(OutlineButtonStyle()).disabled(model.plan.exits.isEmpty)
-                             Button("Добавить выход") { editing = ExitDraft() }.buttonStyle(PrimaryButtonStyle())
-                         }))
+            topRow
             if model.plan.exits.isEmpty && model.subscriptions.isEmpty {
                 Card {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("ДОБАВЬТЕ ПЕРВЫЙ ВЫХОД").font(Theme.ui(12, .bold)).tracking(0.8)
-                        Text("Три способа: ссылка на подписку VPN (https://…), отдельная vless:// ссылка или обычный прокси «IP:порт:логин:пароль».")
+                        Text(L("Добавьте первый сервер").uppercased()).font(Theme.ui(12, .bold)).tracking(0.8)
+                        Text(L("Три способа: ссылка на подписку VPN (https://…), ссылка на один сервер (vless://, hysteria2://, tuic://, anytls://, trojan://, ss://, vmess://, wireguard://) или обычный прокси «IP:порт:логин:пароль»."))
                             .font(Theme.ui(11)).foregroundStyle(Theme.text2)
                         HStack {
-                            Button("Подписка") { editing = ExitDraft(mode: .subscription) }.buttonStyle(PrimaryButtonStyle())
-                            Button("vless:// ссылка") { editing = ExitDraft(mode: .link) }.buttonStyle(OutlineButtonStyle())
-                            Button("Прокси") { editing = ExitDraft(mode: .proxy) }.buttonStyle(OutlineButtonStyle())
+                            Button(L("Подписка")) { editing = ExitDraft(mode: .subscription) }.buttonStyle(PrimaryButtonStyle())
+                            Button(L("Ссылка")) { editing = ExitDraft(mode: .link) }.buttonStyle(OutlineButtonStyle())
+                            Button(L("Прокси")) { editing = ExitDraft(mode: .proxy) }.buttonStyle(OutlineButtonStyle())
                         }
                     }
                 }
             }
             ScrollView {
-                if !model.plan.exits.isEmpty && !model.engineRunning {
-                    Text("Движок выключен: «Пинг» меряет задержку до сервера (TCP), IP выхода видно при включённом движке.")
-                        .font(Theme.ui(10)).foregroundStyle(Theme.text2).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 6)
-                }
-                if let error = model.subsLoadError {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
-                        Text(error).font(Theme.ui(11)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: Theme.gap) {
+                    if !model.plan.exits.isEmpty && !model.engineRunning {
+                        Text(L("Движок выключен: «Пинг» меряет задержку до сервера (TCP), внешний IP виден при включённом движке."))
+                            .font(Theme.ui(10)).foregroundStyle(Theme.text2).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(10)
-                    .background(Theme.danger.opacity(0.07), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(Theme.danger.opacity(0.35), lineWidth: 1))
-                    .padding(.bottom, Theme.gap)
-                }
-                if model.subscriptions.count > 1 { SubscriptionsTotal().padding(.bottom, Theme.gap) }
-                let blocks = self.blocks
-                ForEach(Array(blocks.enumerated()), id: \.element.id) { i, b in
-                    section(b, index: i, count: blocks.count)
+                    if let error = model.subsLoadError {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
+                            Text(L(error)).font(Theme.ui(11)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(10)
+                        .background(Theme.danger.opacity(0.07), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(Theme.danger.opacity(0.35), lineWidth: 1))
+                    }
+                    if model.subscriptions.count > 1 { SubscriptionsTotal() }
+                    ForEach(blocks) { b in section(b).tourAnchor(b.id == "groups" ? "vpn.groups" : nil, radius: Theme.cardRadius) }
                 }
             }
-            .onDrop(of: [.text], isTargeted: nil) { _ in dragging = nil; return true }
+            .onDrop(of: [.text], isTargeted: nil) { _ in dragging = nil; draggingSection = nil; return true }
             Spacer(minLength: 0)
         }
-        .sheet(item: $editing) { draft in ExitEditor(draft: draft).environmentObject(model) }
-        .alert("Переименовать раздел", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Название", text: $newName)
-            Button("Сохранить") { if let b = renaming { setName(b.id, newName) } }
-            Button("Как было") { if let b = renaming { setName(b.id, "") } }
-            Button("Отмена", role: .cancel) {}
-        } message: {
-            Text("Название видно только в Lanes.")
+        .sheet(item: $editing) { draft in ExitEditor(draft: draft).environment(model) }
+        .onChange(of: tour.reveal) { _, ids in openForTour(ids) }
+        .onChange(of: tour.scope == nil) { _, ended in
+            guard ended, !openedForTour.isEmpty else { return }
+            let c = collapsed.union(openedForTour)
+            openedForTour = []
+            withAnimation(.easeInOut(duration: 0.18)) { collapsedRaw = c.sorted().joined(separator: ",") }
         }
+        .alert(L("Переименовать раздел"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField(L("Название"), text: $newName)
+            Button(L("Сохранить")) { if let b = renaming { setName(b.id, newName) } }
+            Button(L("Как было")) { if let b = renaming { setName(b.id, "") } }
+            Button(L("Отмена"), role: .cancel) {}
+        } message: {
+            Text(L("Название видно только в Lanes."))
+        }
+        .tourAnchor("page.exits")
+    }
+
+    // MARK: Top row
+
+    /// One row: a summary of all exits on the left, the actions on the right.
+    private var topRow: some View {
+        HStack(alignment: .center, spacing: 12) {
+            // Inset like the section headers' content (12 pt), so the summary starts on one line with the chevrons.
+            if !model.plan.exits.isEmpty {
+                ExitsSummary(exits: model.plan.exits).tourAnchor("vpn.summary", radius: 4).padding(.leading, 12)
+            }
+            Spacer(minLength: 12)
+            if let error = model.lastError {
+                Text(L(error)).font(Theme.ui(11)).foregroundStyle(Theme.danger).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: 360, alignment: .trailing)
+                    .help(L(error))
+            }
+            Button(L("Проверить все")) { model.trace("нажато «Проверить все»"); model.checkAll() }
+                .buttonStyle(OutlineButtonStyle()).disabled(model.plan.exits.isEmpty)
+                .tourAnchor("vpn.checkAll", onEdge: true)
+            Button(L("Добавить сервер")) { editing = ExitDraft() }.buttonStyle(PrimaryButtonStyle())
+                .tourAnchor("vpn.add", onEdge: true)
+            TourHelpButton(page: .exits)
+        }
+        .frame(height: 30)
     }
 
     // MARK: Sections
 
-    /// Default order: proxies, subscriptions, VLESS links, auto groups. Then the user's order on top of it.
+    /// Default order: proxies, subscriptions, servers added by link, auto groups. Then the user's order on top of it.
     private var blocks: [Block] {
         let ordered = model.orderedExits
         let owner: [UUID: UUID] = Dictionary(ordered.compactMap { e in model.subscription(of: e).map { (e.id, $0.id) } }, uniquingKeysWith: { a, _ in a })
@@ -89,7 +131,7 @@ struct ExitsView: View {
         list += model.subscriptions.map { s in
             Block(id: "sub-" + s.id.uuidString, defaultTitle: s.title, exits: ordered.filter { owner[$0.id] == s.id }, sub: s)
         }
-        list.append(Block(id: "vless", defaultTitle: "VLESS-серверы", exits: own.filter { !$0.isGroup && $0.proxy == nil }, sub: nil))
+        list.append(Block(id: "vless", defaultTitle: "Серверы", exits: own.filter { !$0.isGroup && $0.proxy == nil }, sub: nil))
         list.append(Block(id: "groups", defaultTitle: "Авто-группы", exits: own.filter(\.isGroup), sub: nil))
         list = list.filter { $0.sub != nil || !$0.exits.isEmpty }
 
@@ -110,7 +152,8 @@ struct ExitsView: View {
         (try? JSONDecoder().decode([String: String].self, from: Data(namesRaw.utf8))) ?? [:]
     }
 
-    private func title(_ b: Block) -> String { names[b.id] ?? b.defaultTitle }
+    /// Built-in section names are translated; a subscription's own title and the user's names are shown as they are.
+    private func title(_ b: Block) -> String { names[b.id] ?? (b.sub == nil ? L(b.defaultTitle) : b.defaultTitle) }
 
     private func toggle(_ id: String) {
         var c = collapsed
@@ -118,10 +161,30 @@ struct ExitsView: View {
         withAnimation(.easeInOut(duration: 0.18)) { collapsedRaw = c.sorted().joined(separator: ",") }
     }
 
-    private func move(_ id: String, by delta: Int) {
+    /// The tour looks for the subscription panel or an output card: open the first section that has one, when every
+    /// such section is collapsed.
+    private func openForTour(_ ids: Set<String>) {
+        let list = blocks
+        var pick: Block?
+        if ids.contains("vpn.sub"), !list.contains(where: { $0.sub != nil && !collapsed.contains($0.id) }) {
+            pick = list.first { $0.sub != nil }
+        } else if ids.contains("vpn.card"), !list.contains(where: { !$0.exits.isEmpty && !collapsed.contains($0.id) }) {
+            pick = list.first { !$0.exits.isEmpty }
+        }
+        guard let b = pick, collapsed.contains(b.id) else { return }
+        openedForTour.insert(b.id)
+        var c = collapsed
+        c.remove(b.id)
+        withAnimation(.easeInOut(duration: 0.18)) { collapsedRaw = c.sorted().joined(separator: ",") }
+    }
+
+    /// Puts section `id` where `target` is (live, while its header is dragged).
+    private func moveSection(_ id: String, onto target: String) {
+        guard id != target else { return }
         var ids = blocks.map(\.id)
-        guard let i = ids.firstIndex(of: id), ids.indices.contains(i + delta) else { return }
-        ids.swapAt(i, i + delta)
+        guard let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return }
+        ids.remove(at: from)
+        ids.insert(id, at: to)
         withAnimation(.easeInOut(duration: 0.18)) { orderRaw = ids.joined(separator: ",") }
     }
 
@@ -133,98 +196,242 @@ struct ExitsView: View {
         renaming = nil
     }
 
-    @ViewBuilder private func section(_ b: Block, index: Int, count: Int) -> some View {
+    /// Every section is the same panel: a 44 pt header bar, and when expanded its content below a hairline, inside the same border.
+    private func section(_ b: Block) -> some View {
         let isCollapsed = collapsed.contains(b.id)
-        let body = VStack(alignment: .leading, spacing: Theme.gap) {
-            sectionHeader(b, collapsed: isCollapsed, index: index, count: count)
+        let shape = RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            sectionHeader(b, collapsed: isCollapsed)
             if !isCollapsed {
-                if let s = b.sub { SubscriptionCard(sub: s, compactHeader: true) }
-                if b.exits.isEmpty {
-                    Text("Серверы этой подписки появятся здесь после «Обновить».")
-                        .font(Theme.ui(10)).foregroundStyle(Theme.text2)
-                } else {
-                    exitGrid(b.exits)
+                Divider1()
+                VStack(alignment: .leading, spacing: Theme.gap) {
+                    if let s = b.sub { SubscriptionPanel(sub: s).tourAnchor("vpn.sub", onEdge: true) }
+                    if b.exits.isEmpty {
+                        Text(L("Серверы этой подписки появятся здесь после «Обновить»."))
+                            .font(Theme.ui(10)).foregroundStyle(Theme.text2)
+                    } else {
+                        exitGrid(b)
+                    }
                 }
+                .padding(Theme.gap)
             }
         }
-        if b.sub != nil {
-            body.padding(Theme.gap)
-                .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius + 4).strokeBorder(Theme.line, lineWidth: 1))
-                .padding(.bottom, Theme.gap)
-        } else {
-            body.padding(.bottom, Theme.gap + 4)
-        }
+        .background(shape.fill(Theme.panel.opacity(0.35)))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(draggingSection == b.id ? Theme.accent.opacity(0.6) : Theme.line, lineWidth: 1))
+        .opacity(draggingSection == b.id ? 0.5 : 1)
+        .onDrop(of: [.text], delegate: SectionDropDelegate(target: b.id, dragging: $draggingSection, move: moveSection))
     }
 
-    private func sectionHeader(_ b: Block, collapsed: Bool, index: Int, count: Int) -> some View {
+    private func sectionHeader(_ b: Block, collapsed: Bool) -> some View {
         let name = title(b)
-        return HStack(spacing: 8) {
-            Button { toggle(b.id) } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.text2)
-                        .rotationEffect(.degrees(collapsed ? 0 : 90))
-                        .frame(width: 12)
-                    if let s = b.sub {
-                        SubscriptionLogo(sub: s, title: name, size: 30)
-                        Text(name.uppercased()).font(Theme.display(17, .medium)).lineLimit(1)
-                    } else {
-                        CapsLabel(text: name, color: Theme.text, size: 10)
-                    }
-                    Text("\(b.exits.count)").font(Theme.display(12, .medium)).foregroundStyle(Theme.accent)
-                    if let s = b.sub, collapsed {
-                        Text(Self.summary(s)).font(Theme.ui(10)).foregroundStyle(Theme.text2).lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(collapsed ? "Развернуть" : "Свернуть")
-            .accessibilityLabel("\(name), выходов: \(b.exits.count)")
-            .accessibilityValue(collapsed ? "свёрнуто" : "развёрнуто")
-            .accessibilityAddTraits(.isHeader)
-
+        return HStack(spacing: 10) {
+            Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.text2)
+                .rotationEffect(.degrees(collapsed ? 0 : 90))
+                .frame(width: 12)
+            SectionGlyph(symbol: b.symbol, tint: b.tint, size: 26)
+            Text(name.uppercased()).font(Theme.display(15, .medium)).lineLimit(1).truncationMode(.tail)
+                .layoutPriority(1)
+            Text("\(b.exits.count)").font(Theme.display(13, .medium)).foregroundStyle(Theme.accent).fixedSize()
+            meta(b, collapsed: collapsed)
+            Spacer(minLength: 8)
+            if let s = b.sub, model.refreshingSubs.contains(s.id) { ProgressView().controlSize(.mini) }
             Menu {
-                Button("Выше") { move(b.id, by: -1) }.disabled(index == 0)
-                Button("Ниже") { move(b.id, by: 1) }.disabled(index == count - 1)
-                Divider()
-                Button("Переименовать…") { newName = name; renaming = b }
+                Button(L("Переименовать…")) { newName = name; renaming = b }
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.text2)
                     .frame(width: 26, height: 22).contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .help("Порядок и название раздела")
-            .accessibilityLabel("Действия с разделом «\(name)»")
+            .help(L("Название раздела"))
+            .accessibilityLabel(L("Действия с разделом «\(name)»"))
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .background(Theme.panel)
+        .contentShape(Rectangle())
+        .onTapGesture { toggle(b.id) }
+        .onDrag {
+            dragging = nil
+            draggingSection = b.id
+            return NSItemProvider(object: "lanes-section:\(b.id)" as NSString)
+        }
+        .help(L(collapsed ? "Развернуть" : "Свернуть") + " · " + L("перетащите, чтобы изменить порядок"))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(name), " + L("серверов") + ": \(b.exits.count)")
+        .accessibilityValue(L(collapsed ? "свёрнуто" : "развёрнуто"))
+        .accessibilityAddTraits([.isHeader, .isButton])
+        .accessibilityAction { toggle(b.id) }
+        .tourAnchor("vpn.section", radius: Theme.cardRadius)
+    }
+
+    /// After the count, subscriptions only: a failed refresh, or while collapsed the traffic left and the end date
+    /// (expanded, the usage block below shows them). Other sections show nothing here.
+    @ViewBuilder private func meta(_ b: Block, collapsed: Bool) -> some View {
+        if let s = b.sub, s.lastError != nil {
+            Text(L("не обновилась")).font(Theme.ui(11)).foregroundStyle(Theme.danger).lineLimit(1)
+                .help(L(s.lastError ?? ""))
+        } else if let s = b.sub, collapsed, !Self.summary(s).isEmpty {
+            Text(Self.summary(s)).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text).lineLimit(1)
         }
     }
 
     /// Collapsed subscription: traffic left and the end date, one line.
     static func summary(_ s: SubscriptionInfo) -> String {
         var parts: [String] = []
-        if let left = s.left { parts.append("осталось \(AppModel.gb(left))") } else if s.total == 0 { parts.append("без лимита") }
-        if let e = s.expire { parts.append("до \(e.formatted(date: .numeric, time: .omitted))") }
+        if let left = s.left { parts.append(L("осталось \(AppModel.gb(left))")) } else if s.total == 0 { parts.append(L("без лимита")) }
+        if let e = s.expire { parts.append(L("до \(e.formatted(date: .numeric, time: .omitted))")) }
         return parts.joined(separator: " · ")
     }
 
-    private func exitGrid(_ exits: [ExitProfile]) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: Theme.gap), GridItem(.flexible(), spacing: Theme.gap)], spacing: Theme.gap) {
-            ForEach(exits) { e in
-                ExitCard(exit: e) { editing = ExitDraft(editing: e) }
+    /// As many 260 pt cards per row as fit: 4 at the default 1180 pt window, 3 at the 1000 pt minimum.
+    private func exitGrid(_ b: Block) -> some View {
+        let scope = Set(b.exits.map(\.id))
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: Theme.gap, alignment: .top)], spacing: Theme.gap) {
+            ForEach(b.exits) { e in
+                ExitCard(exit: e, retired: b.sub != nil && model.isRetired(e)) { editing = ExitDraft(editing: e) }
                     .opacity(dragging == e.id ? 0.35 : 1)
                     .onDrag {
+                        draggingSection = nil
                         dragging = e.id
                         return NSItemProvider(object: e.id.uuidString as NSString)
                     }
-                    .onDrop(of: [.text], delegate: ExitDropDelegate(target: e.id, dragging: $dragging, model: model))
+                    .onDrop(of: [.text], delegate: CardDropDelegate(target: e.id, section: b.id, scope: scope,
+                                                                    dragging: $dragging, draggingSection: $draggingSection,
+                                                                    model: model, moveSection: moveSection))
             }
         }
     }
 }
 
+/// «6 из 8 в работе», from the latest checks. No average latency: it says nothing useful.
+struct ExitsSummary: View {
+    @Environment(AppModel.self) var model
+    var exits: [ExitProfile]
+
+    var body: some View {
+        let health = exits.map { model.health[$0.id] }
+        let ok = health.filter { $0?.tone == .ok }.count
+        let checked = health.contains { ($0?.tone ?? .neutral) != .neutral }
+        HStack(spacing: 6) {
+            // «10 из 10 в работе» in one phrase, like the dashboard; before the first check, how many there are.
+            if checked {
+                StatusDot(tone: ok == exits.count ? .ok : ok == 0 ? .blocked : .checking, glow: false)
+                Text(L("\(ok) из \(exits.count) в работе")).foregroundStyle(Theme.text)
+            } else {
+                Text(Plural.count(exits.count, "сервер", "сервера", "серверов")).foregroundStyle(Theme.text)
+                dot
+                Text(L("ещё не проверены")).foregroundStyle(Theme.text2)
+            }
+        }
+        .font(Theme.ui(12, .medium))
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var dot: some View { Text("·").foregroundStyle(Theme.axis) }
+}
+
+/// Counted words: Russian picks one of three forms; English uses the first form only for 1.
+/// The phrase goes through `L`, so each form has a "%@ …" template in L10nTable+VPN.
+enum Plural {
+    static func count(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
+        let form: String
+        if !Lang.isRU {  // English, and Chinese (whose table gives all three forms the same text)
+            form = n == 1 ? one : many
+        } else {
+            let m10 = n % 10, m100 = n % 100
+            form = m10 == 1 && m100 != 11 ? one : (2...4).contains(m10) && !(12...14).contains(m100) ? few : many
+        }
+        return L("\(n) \(form)")
+    }
+}
+
+/// Live reordering of sections while a header is dragged over another section.
+struct SectionDropDelegate: DropDelegate {
+    let target: String
+    @Binding var dragging: String?
+    let move: (String, String) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let d = dragging, d != target else { return }
+        move(d, target)
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool { dragging = nil; return true }
+}
+
+/// Cards trade places only within their own section; a section header dragged over a card moves that card's section.
+struct CardDropDelegate: DropDelegate {
+    let target: UUID
+    let section: String
+    let scope: Set<UUID>
+    @Binding var dragging: UUID?
+    @Binding var draggingSection: String?
+    let model: AppModel
+    let moveSection: (String, String) -> Void
+
+    func dropEntered(info: DropInfo) {
+        if let s = draggingSection { moveSection(s, section); return }
+        guard let d = dragging, d != target, scope.contains(d) else { return }
+        withAnimation(.easeInOut(duration: 0.18)) { model.moveExit(d, onto: target) }
+    }
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func performDrop(info: DropInfo) -> Bool {
+        if let d = dragging, let pos = model.orderedExits.firstIndex(where: { $0.id == d }) {
+            model.trace("сервер «\(model.exit(d)?.name ?? "?")» перемещён на место \(pos + 1)")
+        }
+        dragging = nil
+        draggingSection = nil
+        return true
+    }
+}
+
+/// Small bordered button for cards and the subscription row: 24 pt high, 10 pt caps.
+struct CompactButtonStyle: ButtonStyle {
+    var color: Color = Theme.text
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Theme.ui(10, .semibold)).tracking(0.8)
+            .textCase(.uppercase)
+            .foregroundStyle(color)
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, 10).frame(height: 24)
+            .background(configuration.isPressed ? Theme.field : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.lineStrong, lineWidth: 1))
+    }
+}
+
+/// Square icon button, 24 pt.
+struct IconButton: View {
+    var symbol: String
+    var help: String
+    var color: Color = Theme.text2
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(color)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(IconButtonStyle())
+        .help(L(help))
+        .accessibilityLabel(L(help))
+    }
+}
+
+private struct IconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Theme.field : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.lineStrong, lineWidth: 1))
+    }
+}
+
 /// One line over several subscriptions: traffic left in all of them and the nearest end date.
 struct SubscriptionsTotal: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
 
     var body: some View {
         let subs = model.subscriptions
@@ -233,10 +440,10 @@ struct SubscriptionsTotal: View {
         let nearest = subs.compactMap(\.expire).min()
         HStack(spacing: 18) {
             CapsLabel(text: "Подписки: \(subs.count)", size: 10)
-            Text("осталось " + (limited.isEmpty ? "без лимита" : AppModel.gb(left)) + (limited.count < subs.count && !limited.isEmpty ? " + без лимита" : ""))
+            Text(L("осталось") + " " + (limited.isEmpty ? L("без лимита") : L(AppModel.gb(left))) + (limited.count < subs.count && !limited.isEmpty ? " + " + L("без лимита") : ""))
                 .font(Theme.ui(11, .medium))
             if let d = nearest {
-                Text("ближайшая заканчивается " + d.formatted(date: .numeric, time: .omitted)).font(Theme.ui(11)).foregroundStyle(Theme.text2)
+                Text(L("ближайшая заканчивается") + " " + d.formatted(date: .numeric, time: .omitted)).font(Theme.ui(11)).foregroundStyle(Theme.text2)
             }
             Spacer()
         }
@@ -244,7 +451,7 @@ struct SubscriptionsTotal: View {
 }
 
 struct ExitDraft: Identifiable {
-    enum Mode: String, CaseIterable { case subscription = "Подписка", link = "vless:// ссылка", proxy = "Прокси", group = "Авто-группа" }
+    enum Mode: String, CaseIterable { case subscription = "Подписка", link = "Ссылка", proxy = "Прокси", group = "Авто-группа" }
 
     let id = UUID()
     var mode: Mode = .subscription
@@ -259,6 +466,9 @@ struct ExitDraft: Identifiable {
     var proxyPort = ""
     var proxyUser = ""
     var proxyPass = ""
+    /// An HTTPS proxy's TLS settings (from the first Lanes): not editable here, kept while the type stays HTTP.
+    var proxyTLSName: String? = nil
+    var proxyPin: String? = nil
     var via: UUID? = nil
     var members: [UUID] = []
     var icon = ""
@@ -273,6 +483,7 @@ struct ExitDraft: Identifiable {
             mode = .proxy
             proxyKind = p.kind; proxyHost = p.host; proxyPort = String(p.port)
             proxyUser = p.username ?? ""; proxyPass = p.password ?? ""; via = e.via
+            proxyTLSName = p.tlsServerName; proxyPin = p.tlsPin
         } else {
             mode = .link
         }
@@ -297,110 +508,162 @@ struct ExitDraft: Identifiable {
         if !u.isEmpty { p.username = String(u.prefix(256)) }
         if !proxyPass.isEmpty { p.password = String(proxyPass.prefix(256)) }
         if u.isEmpty && proxyPass.isEmpty { p.username = nil; p.password = nil }
+        if p.kind == .http, let n = proxyTLSName { p.tlsServerName = n; p.tlsPin = proxyPin }
         return p
     }
 }
 
+/// Compact exit card (min 260 pt wide): header, one row of latency / IP / protocol, then who uses it and the actions.
 struct ExitCard: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var exit: ExitProfile
+    /// Its subscription no longer lists it; it stays because something uses it.
+    var retired = false
     var onEdit: () -> Void
+    @State private var confirmDelete = false
 
     var body: some View {
         let h = model.health[exit.id]
-        VStack(alignment: .leading, spacing: 12) {
-            header(h)
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            // Horizontal dividers set the metrics apart from the header and from «who uses it».
+            Divider1()
             metrics(h)
-            HStack(alignment: .bottom, spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    CapsLabel(text: "Используют", size: 8)
-                    usage.frame(height: 20)
+            Divider1()
+            // The label on its own line, then the users on the same centre line as the buttons.
+            CapsLabel(text: "Используют", size: 8)
+                .padding(.bottom, -6)
+            HStack(alignment: .center, spacing: 6) {
+                usage.frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
+                if retired {
+                    IconButton(symbol: "trash", help: "Удалить", color: Theme.danger) { confirmDelete = true }
+                        .exitDeleteConfirmation(exit.id, isPresented: $confirmDelete)
                 }
-                Spacer(minLength: 8)
-                Button(model.engineRunning ? "Проверить" : "Пинг") { model.trace("нажато «Проверить» у «\(exit.name)»"); model.checkExit(exit.id) }
-                    .buttonStyle(OutlineButtonStyle()).disabled(model.checking.contains(exit.id))
-                Button("Изменить", action: onEdit).buttonStyle(OutlineButtonStyle())
+                if model.checking.contains(exit.id) {
+                    ProgressView().controlSize(.mini).frame(width: 24, height: 24)
+                } else {
+                    IconButton(symbol: model.engineRunning ? "arrow.clockwise" : "waveform.path.ecg",
+                               help: model.engineRunning ? "Проверить" : "Пинг") {
+                        model.trace("нажато «Проверить» у «\(exit.name)»"); model.checkExit(exit.id)
+                    }
+                    .tourAnchor("vpn.cardCheck", radius: 6, onEdge: true)
+                }
+                IconButton(symbol: "pencil", help: "Изменить", action: onEdit)
+                    .tourAnchor("vpn.cardEdit", radius: 6, onEdge: true)
             }
         }
-        .padding(14)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.panel, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(Theme.line, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(retired ? Theme.warning.opacity(0.45) : Theme.line, lineWidth: 1))
+        .tourAnchor("vpn.card", radius: Theme.cardRadius)
     }
 
     // MARK: Header
 
-    private func header(_ h: ExitHealth?) -> some View {
-        HStack(spacing: 12) {
-            ExitChip(exit: exit, size: 40)
-            VStack(alignment: .leading, spacing: 3) {
+    private var header: some View {
+        HStack(spacing: 9) {
+            ExitChip(exit: exit, size: 30)
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(exit.shownName.uppercased()).font(Theme.display(18, .medium)).lineLimit(1)
-                    if exit.isGroup { AutoBadge() }
+                    Text(exit.shownName.uppercased()).font(Theme.display(14, .medium)).lineLimit(1).truncationMode(.tail)
+                        .help(exit.name)
                 }
-                Text(exit.isGroup ? model.groupLine(exit) : exit.serverForDisplay)
-                    .font(Theme.mono(10)).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
+                if retired {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.circle").font(.system(size: 9, weight: .semibold))
+                        Text(L("нет в подписке")).font(Theme.ui(10, .medium)).lineLimit(1)
+                    }
+                    .foregroundStyle(Theme.warning)
+                    .help(L("Подписка больше не выдаёт этот сервер. Он остался, потому что его используют. Можно удалить."))
+                } else {
+                    // An auto group shows the server of the member in use; a blank line keeps the card height until it is known.
+                    let line = model.serverLine(exit)
+                    Text(line.isEmpty ? " " : L(line))
+                        .font(Theme.mono(9.5)).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
+                }
             }
-            Spacer(minLength: 8)
-            if model.checking.contains(exit.id) {
-                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("ПРОВЕРЯЮ").font(Theme.ui(10, .bold)).tracking(1).foregroundStyle(Theme.text2) }
-                    .fixedSize()
-            } else {
-                StatusTag(tone: h?.tone ?? .neutral, text: h?.label ?? "не проверен").fixedSize()
-            }
+            Spacer(minLength: 4)
             let pinned = model.pinnedExits.contains(exit.id)
             Button { model.togglePin(exit.id) } label: {
                 Image(systemName: pinned ? "pin.fill" : "pin")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(pinned ? Theme.accent : Theme.text2)
                     .rotationEffect(.degrees(pinned ? 0 : 45))
-                    .frame(width: 26, height: 26)
+                    .frame(width: 22, height: 22)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(pinned ? "Открепить" : "Закрепить вверху списка")
+            .help(L(pinned ? "Открепить" : "Закрепить вверху списка"))
         }
     }
 
     // MARK: Metrics
 
-    /// IP (with the country it reports) gets its full width first; latency is fixed; protocol takes the rest.
+    /// Small key/value grid: latency (with the status dot), external IP, protocol. One line each, no boxes.
     private func metrics(_ h: ExitHealth?) -> some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                CapsLabel(text: "Внешний IP", size: 8)
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(h?.ip ?? "—").font(Theme.mono(12)).foregroundStyle(Theme.text)
-                        .lineLimit(1).truncationMode(.middle)
-                    if let c = country(h) {
-                        Text("· \(c)").font(Theme.ui(10, .medium)).foregroundStyle(Theme.text2).fixedSize()
-                    }
-                }
-                .help(h?.ip.map { ip in country(h).map { "\(ip) · \($0)" } ?? ip } ?? "IP появится после проверки при включённом движке")
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
+            GridRow {
+                key("Задержка")
+                latency(h)
             }
-            .frame(minWidth: 140, alignment: .leading)
-            .layoutPriority(1)
-
-            VStack(alignment: .leading, spacing: 4) {
-                CapsLabel(text: "Задержка", size: 8)
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(latency(h).value).font(Theme.display(14, .medium)).foregroundStyle(Theme.text).lineLimit(1)
-                    if latency(h).isPing { Text("пинг").font(Theme.ui(9, .medium)).foregroundStyle(Theme.text2) }
+            GridRow {
+                key("Внешний IP")
+                ViewThatFits(in: .horizontal) {
+                    ipLine(h, withCountry: true).fixedSize()
+                    ipLine(h, withCountry: false)
                 }
-                .fixedSize()
+                .frame(height: 16)
+                .help(h?.ip.map { ip in country(h).map { "\(ip) · \($0)" } ?? ip } ?? L("IP появится после проверки при включённом движке"))
             }
-            .frame(width: 84, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 4) {
-                CapsLabel(text: "Протокол", size: 8)
-                Text(protocolLabel).font(Theme.display(14, .medium)).foregroundStyle(Theme.text)
+            GridRow {
+                key("Протокол")
+                Text(protocolLabel).font(Theme.ui(11, .medium)).foregroundStyle(Theme.text)
                     .lineLimit(1).truncationMode(.tail)
+                    .frame(height: 16)
                     .help(protocolLabel)
             }
-            .frame(minWidth: 60, maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(Theme.bg.opacity(0.55), in: RoundedRectangle(cornerRadius: Theme.controlRadius))
-        .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius).strokeBorder(Theme.line, lineWidth: 1))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func key(_ title: String) -> some View {
+        CapsLabel(text: title, size: 8).lineLimit(1).fixedSize().gridColumnAlignment(.leading)
+    }
+
+    private func ipLine(_ h: ExitHealth?, withCountry: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(h?.ip ?? "—").font(Theme.mono(10.5)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+            if withCountry, let c = country(h) {
+                Text("· \(c)").font(Theme.ui(10, .medium)).foregroundStyle(Theme.text2).fixedSize()
+            }
+        }
+    }
+
+    /// Status dot and the latency, or a short word when it does not answer. The full status is in the tooltip.
+    @ViewBuilder private func latency(_ h: ExitHealth?) -> some View {
+        let ms = Lang.isRU ? "мс" : "ms"
+        HStack(alignment: .center, spacing: 5) {
+            if model.checking.contains(exit.id) {
+                ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 8, height: 8)
+                Text(L("Проверяю")).font(Theme.ui(10)).foregroundStyle(Theme.text2)
+            } else {
+                StatusDot(tone: h?.tone ?? .neutral)
+                if let d = h?.delayMs {
+                    Text("\(d) \(ms)").font(Theme.display(13, .medium)).foregroundStyle(Theme.text)
+                } else if let p = h?.pingMs {
+                    Text("\(p) \(ms)").font(Theme.display(13, .medium)).foregroundStyle(Theme.text)
+                    Text(L("пинг")).font(Theme.ui(9, .medium)).foregroundStyle(Theme.text2)
+                } else if let h, h.checkedAt != nil || h.pingedAt != nil {
+                    Text(L(h.tone == .blocked ? "не отвечает" : "нет ответа")).font(Theme.ui(10, .medium)).foregroundStyle(h.tone.color)
+                } else {
+                    Text("—").font(Theme.display(13, .medium)).foregroundStyle(Theme.text2)
+                }
+            }
+        }
+        .lineLimit(1)
+        .frame(height: 16)
+        .help(L(h?.label ?? "не проверен"))
     }
 
     private func country(_ h: ExitHealth?) -> String? {
@@ -408,77 +671,94 @@ struct ExitCard: View {
         return c.uppercased()
     }
 
-    /// Same source as `ExitHealth.latencyText`, but "пинг" goes into a small grey suffix.
-    private func latency(_ h: ExitHealth?) -> (value: String, isPing: Bool) {
-        if let d = h?.delayMs { return ("\(d) мс", false) }
-        if let p = h?.pingMs { return ("\(p) мс", true) }
-        return ("—", false)
-    }
+    /// The real protocol; for an auto group, the protocol of the member it uses now (the IP row already names the country).
+    private var protocolLabel: String { protocolText(exit) }
 
-    private var protocolLabel: String {
-        if let g = exit.group, !g.isEmpty {
-            let now = model.health[exit.id]?.current.flatMap { model.exit($0) }
-            return now.map { "Авто · сейчас \($0.displayCode.uppercased())" } ?? "Авто · \(g.compactMap { model.exit($0)?.displayCode.uppercased() }.joined(separator: ", "))"
+    private func protocolText(_ e: ExitProfile, depth: Int = 0) -> String {
+        if e.isGroup {
+            guard depth < 3, let m = model.groupMember(e) else { return "—" }
+            return protocolText(m, depth: depth + 1)
         }
-        if let p = exit.proxy {
-            let via = exit.via.flatMap { model.exit($0) }.map { " · через \($0.displayCode.uppercased())" } ?? ""
-            return (p.kind == .http ? "HTTP" : "SOCKS5") + via
+        if let p = e.proxy {
+            let via = e.via.flatMap { model.exit($0) }.map { " · " + L("через") + " \($0.displayCode.uppercased())" } ?? ""
+            return p.kindTitle + via
         }
-        guard let l = exit.link else { return "—" }
-        let t: String
-        switch l.transport { case .tcp: t = "TCP"; case .ws: t = "WS"; case .grpc: t = "gRPC"; case .http: t = "H2"; case .httpUpgrade: t = "HTTPUpgrade" }
-        return "\(l.security == .reality ? "Reality" : l.security == .tls ? "TLS" : "без TLS") · \(t)"
+        return e.share?.protocolLine ?? "—"
     }
 
     // MARK: Users
 
-    /// App icons, then as many whole site names as fit (3 → 0), then "+N".
+    /// Plain text, no boxes. Apps: 1–3 icons, 4+ «N приложений». Site groups: 1–2 names, 3+ «N сайтов». Nobody: «—».
     @ViewBuilder private var usage: some View {
         let apps = model.plan.apps.filter { $0.target == .exit(exit.id) }
         let sites = model.plan.sites.filter { $0.target == .exit(exit.id) }
         if apps.isEmpty && sites.isEmpty {
-            Text("—").font(Theme.ui(10)).foregroundStyle(Theme.axis)
-                .accessibilityLabel("никто")
+            Text("—").font(Theme.ui(11)).foregroundStyle(Theme.axis)
+                .accessibilityLabel(L("никто"))
         } else {
-            ViewThatFits(in: .horizontal) {
-                ForEach(Array(stride(from: min(sites.count, 3), through: 0, by: -1)), id: \.self) { k in
-                    usageLine(apps: apps, sites: sites, shown: k)
+            HStack(spacing: 5) {
+                if !apps.isEmpty {
+                    if apps.count <= 3 {
+                        HStack(spacing: 3) { ForEach(apps) { AppIcon(path: $0.bundlePath, size: 16) } }
+                    } else {
+                        Text(Plural.count(apps.count, "приложение", "приложения", "приложений")).fixedSize()
+                    }
+                }
+                if !apps.isEmpty && !sites.isEmpty { Text("·").foregroundStyle(Theme.axis) }
+                if !sites.isEmpty {
+                    if sites.count <= 2 {
+                        Text(sites.map { L($0.name) }.joined(separator: ", ")).lineLimit(1).truncationMode(.tail)
+                    } else {
+                        Text(Plural.count(sites.count, "сайт", "сайта", "сайтов")).fixedSize()
+                    }
                 }
             }
+            .font(Theme.ui(11, .medium)).foregroundStyle(Theme.text2)
             .help(usageHelp(apps: apps, sites: sites))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(usageHelp(apps: apps, sites: sites))
         }
-    }
-
-    private func usageLine(apps: [AppRoute], sites: [SiteRoute], shown: Int) -> some View {
-        let appLimit = 4
-        return HStack(spacing: 6) {
-            if !apps.isEmpty {
-                HStack(spacing: 3) {
-                    ForEach(apps.prefix(appLimit)) { AppIcon(path: $0.bundlePath, size: 16) }
-                    if apps.count > appLimit { more(apps.count - appLimit) }
-                }
-            }
-            ForEach(sites.prefix(shown)) { Pill(text: $0.name, color: Theme.text2).fixedSize() }
-            if sites.count > shown { more(sites.count - shown, sites: shown == 0) }
-        }
-        .fixedSize()
-    }
-
-    private func more(_ n: Int, sites: Bool = false) -> some View {
-        Text(sites ? "+\(n) \(n == 1 ? "сайт" : (2...4).contains(n % 10) && !(12...14).contains(n % 100) ? "сайта" : "сайтов")" : "+\(n)")
-            .font(Theme.ui(10, .semibold)).foregroundStyle(Theme.text2)
     }
 
     private func usageHelp(apps: [AppRoute], sites: [SiteRoute]) -> String {
         var lines: [String] = []
-        if !apps.isEmpty { lines.append("Приложения: " + apps.map(\.displayName).joined(separator: ", ")) }
-        if !sites.isEmpty { lines.append("Сайты: " + sites.map(\.name).joined(separator: ", ")) }
+        if !apps.isEmpty { lines.append(L("Приложения") + ": " + apps.map(\.displayName).joined(separator: ", ")) }
+        if !sites.isEmpty { lines.append(L("Сайты") + ": " + sites.map { L($0.name) }.joined(separator: ", ")) }
         return lines.joined(separator: "\n")
     }
 }
 
+/// The existing delete flow (rules on it are blocked, the default route asks where to go, proxies through it go too).
+struct ExitDeleteConfirmation: ViewModifier {
+    @Environment(AppModel.self) var model
+    let id: UUID
+    @Binding var isPresented: Bool
+    var onDone: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(L("Удалить сервер?"), isPresented: $isPresented) {
+            if model.plan.defaultTarget == .exit(id) {
+                Button(L("Удалить, остальным — напрямую"), role: .destructive) { model.deleteExit(id, newDefault: .direct); onDone() }
+                Button(L("Удалить, остальным — блок"), role: .destructive) { model.deleteExit(id, newDefault: .block); onDone() }
+            } else {
+                Button(L("Удалить"), role: .destructive) { model.deleteExit(id); onDone() }
+            }
+        } message: {
+            Text(L(model.plan.defaultTarget == .exit(id)
+                 ? "Через этот сервер идут все приложения без правила. Выберите, куда их направить. Приложения и сайты с правилом на этот сервер будут заблокированы."
+                 : "Приложения и сайты, которые шли через него, будут заблокированы, пока вы не выберете им другой сервер. Прокси, которые шли через него, тоже удалятся."))
+        }
+    }
+}
+
+extension View {
+    func exitDeleteConfirmation(_ id: UUID, isPresented: Binding<Bool>, onDone: @escaping () -> Void = {}) -> some View {
+        modifier(ExitDeleteConfirmation(id: id, isPresented: isPresented, onDone: onDone))
+    }
+}
+
 struct ExitEditor: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @Environment(\.dismiss) private var dismiss
     @State var draft: ExitDraft
     @State private var error: String?
@@ -486,20 +766,21 @@ struct ExitEditor: View {
     @State private var busy = false
     @State private var confirmDelete = false
 
-    private var preview: VLESSLink? { try? VLESSLink.parse(draft.link) }
-    private var vlessExits: [ExitProfile] { model.plan.exits.filter { $0.link != nil && $0.id != draft.exitID } }
-    private var hopExits: [ExitProfile] { model.plan.exits.filter { ($0.link != nil || $0.isGroup) && $0.id != draft.exitID } }
+    private var preview: ShareLink? { try? ShareLink.parse(draft.link) }
+    private var serverExits: [ExitProfile] { model.plan.exits.filter { $0.isServer && $0.id != draft.exitID } }
+    private var hopExits: [ExitProfile] { model.plan.exits.filter { ($0.isServer || $0.isGroup) && $0.id != draft.exitID } }
 
     var body: some View {
         let isNew = draft.exitID == nil
         VStack(alignment: .leading, spacing: 14) {
-            Text(isNew ? "НОВЫЙ ВЫХОД" : "ВЫХОД").font(Theme.display(20, .medium))
+            Text(L(isNew ? "Новый сервер" : "Сервер").uppercased()).font(Theme.display(20, .medium))
             if isNew {
                 Picker("", selection: $draft.mode) {
-                    ForEach(ExitDraft.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    // The simple mode has its own auto group: no second kind of group there.
+                    ForEach(ExitDraft.Mode.allCases.filter { !model.isSimple || $0 != .group }, id: \.self) { Text(L($0.rawValue)).tag($0) }
                 }
                 .pickerStyle(.segmented).labelsHidden()
-                .onChange(of: draft.mode) { _, m in error = nil; info = nil; model.trace("окно выхода: режим «\(m.rawValue)»") }
+                .onChange(of: draft.mode) { _, m in error = nil; info = nil; model.trace("окно сервера: режим «\(m.rawValue)»") }
             }
             switch draft.mode {
             case .subscription: subscriptionForm
@@ -509,24 +790,28 @@ struct ExitEditor: View {
             }
             if draft.mode != .subscription {
                 HStack(spacing: Theme.gap) {
-                    ThemedField(label: "Название", text: $draft.name, placeholder: preview?.name ?? "Нидерланды")
+                    ThemedField(label: "Название", text: $draft.name, placeholder: preview?.name ?? (Lang.isRU ? "Нидерланды" : Lang.isZH ? "荷兰" : "Netherlands"))
                     ThemedField(label: "Код (2–3 буквы)", text: $draft.code, placeholder: "nl").frame(width: 120)
                 }
                 HStack(spacing: 10) {
                     CapsLabel(text: "Значок", size: 9)
                     Picker("", selection: $draft.icon) {
-                        Text("Флаг или код").tag("")
-                        Text("Claude").tag("claude")
+                        Text(L("Флаг или код")).tag("")
+                        ForEach(ExitIconChoice.allCases, id: \.self) { Text(verbatim: $0.title).tag($0.rawValue) }
                     }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 220)
-                    if draft.icon == "claude" { ClaudeMark().frame(width: 18, height: 18) }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 320)
+                    switch ExitIconChoice(rawValue: draft.icon) {
+                    case .claude: ClaudeMark().frame(width: 18, height: 18)
+                    case .telegram: TelegramMark.drawn.frame(width: 18, height: 18)
+                    case nil: EmptyView()
+                    }
                 }
             }
-            if let error { Text(error).font(Theme.ui(11)).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true) }
+            if let error { Text(L(error)).font(Theme.ui(11)).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true) }
             if let info { Text(info).font(Theme.ui(11)).foregroundStyle(Theme.accent).fixedSize(horizontal: false, vertical: true) }
-            if draft.mode != .group { Text(draft.mode == .proxy
+            if draft.mode != .group { Text(L(draft.mode == .proxy
                  ? "Логин и пароль хранятся только на этом Mac и передаются службе Lanes."
-                 : "Ссылка содержит ключ доступа. Она хранится только на этом Mac и передаётся службе Lanes.")
+                 : "Ссылка содержит ключ доступа. Она хранится только на этом Mac и передаётся службе Lanes."))
                 .font(Theme.ui(10)).foregroundStyle(Theme.text2) }
             buttons(isNew: isNew)
         }
@@ -543,13 +828,13 @@ struct ExitEditor: View {
     private var subscriptionForm: some View {
         VStack(alignment: .leading, spacing: 8) {
             ThemedField(label: "Ссылка на подписку", text: $draft.subscription, placeholder: "https://…")
-            Text("Её выдаёт VPN-сервис: в боте или личном кабинете («Моя подписка», «Ссылка для подключения»). Lanes загрузит все серверы VLESS из неё.")
+            Text(L("Её выдаёт VPN-сервис: в боте или личном кабинете («Моя подписка», «Ссылка для подключения»). Lanes загрузит из неё серверы VLESS, Hysteria2, Trojan, Shadowsocks и VMess."))
                 .font(Theme.ui(10)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             if SubscriptionFetcher.happInstalled {
                 Toggle(isOn: $draft.sameAsHapp) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Считаться тем же устройством, что Happ").font(Theme.ui(12))
-                        Text("Если у подписки лимит устройств: Lanes отправит идентификатор, который Happ уже передал сервису с этого Mac, и не займёт новое место. macOS может спросить, разрешить ли Lanes доступ к данным Happ.")
+                        Text(L("Считаться тем же устройством, что Happ")).font(Theme.ui(12))
+                        Text(L("Если у подписки лимит устройств: Lanes отправит идентификатор, который Happ уже передал сервису с этого Mac, и не займёт новое место. macOS может спросить, разрешить ли Lanes доступ к данным Happ."))
                             .font(Theme.ui(10)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -560,17 +845,18 @@ struct ExitEditor: View {
 
     private func linkForm(isNew: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            CapsLabel(text: isNew ? "vless:// ссылка" : "Новая vless:// ссылка (пусто — оставить прежнюю)", size: 9)
+            CapsLabel(text: isNew ? "Ссылка на сервер: vless://, hysteria2://, tuic://, anytls://, trojan://, ss://, vmess://, wireguard://" : "Новая ссылка на сервер (пусто — оставить прежнюю)", size: 9)
+            // Label and lines under the box start at the box edge; the text inside keeps its inset.
             TextEditor(text: $draft.link)
                 .font(Theme.mono(11)).scrollContentBackground(.hidden)
-                .padding(6).frame(height: 80)
+                .padding(.horizontal, Theme.fieldInset - 5).padding(.vertical, 6).frame(height: 80)
                 .background(Theme.field, in: RoundedRectangle(cornerRadius: Theme.controlRadius))
                 .overlay(RoundedRectangle(cornerRadius: Theme.controlRadius).strokeBorder(Theme.line, lineWidth: 1))
             if let p = preview {
-                Text("\(p.hostForDisplay) · \(p.security.rawValue) · sni \(p.sni ?? "—") · \(p.flow ?? "без flow")")
+                Text(previewLine(p))
                     .font(Theme.mono(10)).foregroundStyle(Theme.accent)
             } else if !draft.link.isEmpty {
-                Text(draft.link.lowercased().hasPrefix("http") ? "Это ссылка на подписку: переключитесь на вкладку «Подписка»" : (linkError ?? ""))
+                Text(draft.link.lowercased().hasPrefix("http") ? L("Это ссылка на подписку: переключитесь на вкладку «Подписка»") : L(linkError ?? ""))
                     .font(Theme.ui(10)).foregroundStyle(Theme.danger)
             }
         }
@@ -585,7 +871,7 @@ struct ExitEditor: View {
                 VStack(alignment: .leading, spacing: 5) {
                     CapsLabel(text: "Тип", size: 9)
                     Picker("", selection: $draft.proxyKind) {
-                        Text("SOCKS5").tag(ProxyServer.Kind.socks5)
+                        Text(verbatim: "SOCKS5").tag(ProxyServer.Kind.socks5)
                         Text("HTTP").tag(ProxyServer.Kind.http)
                     }.labelsHidden().frame(width: 100)
                 }
@@ -597,15 +883,15 @@ struct ExitEditor: View {
             VStack(alignment: .leading, spacing: 5) {
                 CapsLabel(text: "Как подключаться к прокси", size: 9)
                 Picker("", selection: $draft.via) {
-                    Text("Напрямую").tag(UUID?.none)
-                    ForEach(hopExits) { e in Text(e.isGroup ? "Через авто-группу «\(e.name)»" : "Через VLESS «\(e.name)»").tag(UUID?.some(e.id)) }
+                    Text(L("Напрямую")).tag(UUID?.none)
+                    ForEach(hopExits) { e in Text(L(e.isGroup ? "Через авто-группу «\(e.name)»" : "Через сервер «\(e.name)»")).tag(UUID?.some(e.id)) }
                 }.labelsHidden()
-                Text(draft.via == nil
+                Text(L(draft.via == nil
                      ? "Напрямую: провайдер видит, что вы подключаетесь к прокси, а логин и пароль идут открытым текстом. В России такой прокси легко заблокировать."
-                     : "Через VLESS: провайдер видит только VLESS, а сайты — IP вашего прокси.")
+                     : "Через сервер: провайдер видит только зашифрованное соединение с ним, а сайты — IP вашего прокси."))
                     .font(Theme.ui(10)).foregroundStyle(draft.via == nil ? Theme.warning : Theme.text2).fixedSize(horizontal: false, vertical: true)
                 if draft.proxyKind == .http {
-                    Text("HTTP-прокси не пропускает UDP: звонки в Telegram и WebRTC через него не заработают. Для звонков нужен SOCKS5 с UDP.")
+                    Text(L("HTTP-прокси не пропускает UDP: звонки в Telegram и WebRTC через него не заработают. Для звонков нужен SOCKS5 с UDP."))
                         .font(Theme.ui(10)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -614,11 +900,11 @@ struct ExitEditor: View {
 
     private var groupForm: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Выберите серверы. Движок раз в минуту проверяет каждый, держится за рабочий и сам переходит на другой, если тот отвалился. Начинает с самого быстрого.")
+            Text(L("Выберите серверы. Движок раз в минуту проверяет каждый, держится за рабочий и сам переходит на другой, если тот отвалился. Начинает с самого быстрого."))
                 .font(Theme.ui(10)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(vlessExits) { e in
+                    ForEach(serverExits) { e in
                         let on = draft.members.contains(e.id)
                         Button {
                             if on { draft.members.removeAll { $0 == e.id } } else { draft.members.append(e.id) }
@@ -628,13 +914,13 @@ struct ExitEditor: View {
                                 ExitChip(exit: e, size: 22)
                                 Text(e.name.withoutFlags).font(Theme.ui(12))
                                 Spacer()
-                                Text(model.health[e.id]?.latencyText ?? "").font(Theme.mono(10)).foregroundStyle(Theme.text2)
+                                Text(L(model.health[e.id]?.latencyText ?? "")).font(Theme.mono(10)).foregroundStyle(Theme.text2)
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
                 }
             }.frame(maxHeight: 180)
-            Text("Если сайты ходят прямо через группу, при переключении меняется их IP и страна. Если через группу идёт ваш прокси, сайты всегда видят IP прокси, и переключение им не заметно.")
+            Text(L("Если сайты ходят прямо через группу, при переключении меняется их IP и страна. Если через группу идёт ваш прокси, сайты всегда видят IP прокси, и переключение им не заметно."))
                 .font(Theme.ui(10)).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -642,24 +928,13 @@ struct ExitEditor: View {
     private func buttons(isNew: Bool) -> some View {
         HStack {
             if let id = draft.exitID {
-                Button("Удалить") { confirmDelete = true }.buttonStyle(OutlineButtonStyle(color: Theme.danger))
-                    .confirmationDialog("Удалить выход?", isPresented: $confirmDelete) {
-                        if model.plan.defaultTarget == .exit(id) {
-                            Button("Удалить, остальным — напрямую", role: .destructive) { model.deleteExit(id, newDefault: .direct); dismiss() }
-                            Button("Удалить, остальным — блок", role: .destructive) { model.deleteExit(id, newDefault: .block); dismiss() }
-                        } else {
-                            Button("Удалить", role: .destructive) { model.deleteExit(id); dismiss() }
-                        }
-                    } message: {
-                        Text(model.plan.defaultTarget == .exit(id)
-                             ? "Через этот выход идут все приложения без правила. Выберите, куда их направить. Приложения и сайты с правилом на этот выход будут заблокированы."
-                             : "Приложения и сайты, которые шли через него, будут заблокированы, пока вы не выберете им другой выход. Прокси, которые шли через него, тоже удалятся.")
-                    }
+                Button(L("Удалить")) { confirmDelete = true }.buttonStyle(OutlineButtonStyle(color: Theme.danger))
+                    .exitDeleteConfirmation(id, isPresented: $confirmDelete) { dismiss() }
             }
             Spacer()
             if busy { ProgressView().controlSize(.small) }
-            Button("Отмена") { model.trace("окно выхода закрыто без сохранения"); dismiss() }.buttonStyle(OutlineButtonStyle())
-            Button(draft.mode == .subscription ? "Загрузить серверы" : "Сохранить") { save() }
+            Button(L("Отмена")) { model.trace("окно сервера закрыто без сохранения"); dismiss() }.buttonStyle(OutlineButtonStyle())
+            Button(L(draft.mode == .subscription ? "Загрузить серверы" : "Сохранить")) { save() }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(busy || !canSave(isNew: isNew))
         }
@@ -667,7 +942,7 @@ struct ExitEditor: View {
 
     private func canSave(isNew: Bool) -> Bool {
         switch draft.mode {
-        case .subscription: return draft.subscription.lowercased().hasPrefix("http")
+        case .subscription: return draft.subscription.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("https://")
         case .link: return isNew ? preview != nil : (draft.link.isEmpty || preview != nil)
         case .proxy: return !draft.proxyHost.trimmingCharacters(in: .whitespaces).isEmpty
         case .group: return draft.members.count >= 2
@@ -675,7 +950,15 @@ struct ExitEditor: View {
     }
 
     private var linkError: String? {
-        do { _ = try VLESSLink.parse(draft.link); return nil } catch { return (error as? LocalizedError)?.errorDescription ?? "\(error)" }
+        do { _ = try ShareLink.parse(draft.link); return nil } catch { return (error as? LocalizedError)?.errorDescription ?? "\(error)" }
+    }
+
+    /// Address and protocol only: no passwords or ids on screen.
+    private func previewLine(_ p: ShareLink) -> String {
+        var parts = [p.hostForDisplay, p.protocolLine]
+        if case .vless(let l) = p { parts += ["sni \(l.sni ?? "—")", l.flow ?? L("без flow")] }
+        if case .server(let s) = p, let sni = s.sni { parts.append("sni \(sni)") }
+        return parts.joined(separator: " · ")
     }
 
     private func save() {
@@ -689,7 +972,7 @@ struct ExitEditor: View {
                 do {
                     let summary = try await model.importSubscription(url, sameAsHapp: same)
                     busy = false
-                    info = summary + ". Окно можно закрыть."
+                    info = summary + ". " + L("Окно можно закрыть.")
                 } catch {
                     busy = false
                     self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -720,79 +1003,113 @@ struct ExitEditor: View {
             } catch {
                 let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 self.error = text
-                model.trace("сохранение выхода не удалось: \(text)")
+                model.trace("сохранение сервера не удалось: \(text)")
             }
         }
     }
 }
 
-
-struct SubscriptionCard: View {
-    @EnvironmentObject var model: AppModel
+/// Usage of one subscription: four equal cells (label over value) split by hairlines, a thin used/total bar along the
+/// bottom edge, and the two actions at the right. Neutral surface, a shade lighter than the cards; the host and the
+/// last refresh are only in the tooltip.
+struct SubscriptionPanel: View {
+    @Environment(AppModel.self) var model
     var sub: SubscriptionInfo
-    /// Inside a section block, whose header already shows the logo and name.
-    var compactHeader = false
     @State private var confirmDelete = false
 
+    private let shape = RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                if compactHeader {
-                    Text(updatedText).font(Theme.ui(10)).foregroundStyle(sub.lastError == nil ? Theme.text2 : Theme.danger).lineLimit(2)
-                } else {
-                    SubscriptionLogo(sub: sub, title: sub.title, size: 30)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(sub.title.uppercased()).font(Theme.display(17, .medium))
-                        Text(updatedText).font(Theme.ui(10)).foregroundStyle(sub.lastError == nil ? Theme.text2 : Theme.danger).lineLimit(2)
-                    }
-                }
-                Spacer()
-                if model.refreshingSubs.contains(sub.id) { ProgressView().controlSize(.small) }
-                Button("Обновить") { model.refreshSubscription(sub.id) }.buttonStyle(OutlineButtonStyle())
-                    .disabled(model.refreshingSubs.contains(sub.id))
-                Button("Убрать") { confirmDelete = true }.buttonStyle(OutlineButtonStyle(color: Theme.danger))
-                    .confirmationDialog("Убрать подписку «\(sub.title)»?", isPresented: $confirmDelete) {
-                        Button("Убрать", role: .destructive) { model.deleteSubscription(sub.id) }
-                    } message: { Text("Серверы останутся в списке выходов, но перестанут обновляться, и остаток трафика пропадёт.") }
-            }
-            if let total = sub.total, total > 0, let used = sub.used {
-                let frac = min(1, Double(used) / Double(total))
-                GeometryReader { g in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Theme.line)
-                        Capsule().fill(frac > 0.9 ? Theme.danger : frac > 0.7 ? Theme.warning : Theme.accent).frame(width: max(4, g.size.width * frac))
-                    }
-                }.frame(height: 6)
-            }
-            HStack(spacing: 0) {
-                metric("Осталось", sub.left.map(AppModel.gb) ?? (sub.total == 0 ? "без лимита" : "—"))
-                metric("Использовано", sub.used.map(AppModel.gb) ?? "—")
-                metric("Всего", sub.total.map { $0 > 0 ? AppModel.gb($0) : "∞" } ?? "—")
-                metric("Действует до", expiryText)
-            }
+        HStack(spacing: 0) {
+            cell("Осталось", L(sub.left.map(AppModel.gb) ?? (sub.total == 0 ? "без лимита" : "—")))
+            divider
+            cell("Использовано", L(sub.used.map(AppModel.gb) ?? "—"))
+            divider
+            cell("Всего", L(sub.total.map { $0 > 0 ? AppModel.gb($0) : "∞" } ?? "—"))
+            divider
+            expiryCell
+            divider
+            actions.padding(.horizontal, 14)
         }
-        .padding(14)
-        .background(Theme.panel, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-        .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius).strokeBorder(Theme.line, lineWidth: 1))
+        .frame(height: 54)
+        .overlay(alignment: .bottom) { usageBar }
+        .background(shape.fill(Theme.field))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Theme.line, lineWidth: 1))
+        .help(tooltip)
     }
 
-    private var updatedText: String {
-        if let e = sub.lastError { return e }
-        guard let d = sub.updatedAt else { return sub.host }
-        return "\(sub.host) · обновлено \(d.formatted(.relative(presentation: .named)))"
+    private var divider: some View {
+        // lineStrong: Theme.line barely shows on the field fill.
+        Rectangle().fill(Theme.lineStrong).frame(width: 1, height: 32)
     }
 
-    private var expiryText: String {
-        guard let e = sub.expire else { return "—" }
-        let days = Int(e.timeIntervalSinceNow / 86400)
-        return e.formatted(date: .numeric, time: .omitted) + (days >= 0 ? " (\(days) дн.)" : " (истекла)")
-    }
-
-    private func metric(_ k: String, _ v: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            CapsLabel(text: k, size: 8)
-            Text(v).font(Theme.display(14, .medium)).lineLimit(1).minimumScaleFactor(0.7)
+    private func cell(_ key: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            CapsLabel(text: key, size: 8).lineLimit(1)
+            Text(value).font(Theme.display(16, .medium)).monospacedDigit().foregroundStyle(Theme.text)
+                .lineLimit(1).minimumScaleFactor(0.75)
         }
+        .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// End date in bold, the days left after it in the same colour (red once it has run out).
+    private var expiryCell: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            CapsLabel(text: "Действует до", size: 8).lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(sub.expire.map { $0.formatted(date: .numeric, time: .omitted) } ?? "—")
+                    .font(Theme.display(16, .medium)).monospacedDigit().foregroundStyle(Theme.text)
+                if let e = sub.expire {
+                    // Run out even by an hour is «истекла», not «0 дн.» (Int() rounds toward zero).
+                    let days = e < Date() ? -1 : Int(e.timeIntervalSinceNow / 86400)
+                    Text(days >= 0 ? L("\(days) дн.") : L("истекла")).font(Theme.ui(11, .medium))
+                        .foregroundStyle(days >= 0 ? Theme.text : Theme.danger)
+                }
+            }
+            .lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Used / total along the whole bottom edge; nothing when the plan has no limit.
+    @ViewBuilder private var usageBar: some View {
+        if let total = sub.total, total > 0, let used = sub.used {
+            let frac = min(1, Double(used) / Double(total))
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Theme.line)
+                    Rectangle().fill(frac > 0.9 ? Theme.danger : frac > 0.7 ? Theme.warning : Theme.accent.opacity(0.8))
+                        .frame(width: max(2, geo.size.width * frac))
+                }
+            }
+            .frame(height: 3)
+            .accessibilityLabel(L("Использовано") + ": \(Int((frac * 100).rounded()))%")
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 6) {
+            Button(L("Обновить")) { model.refreshSubscription(sub.id) }.buttonStyle(CompactButtonStyle())
+                .disabled(model.refreshingSubs.contains(sub.id))
+            Button(L("Убрать")) { confirmDelete = true }.buttonStyle(CompactButtonStyle(color: Theme.danger))
+                .confirmationDialog(L("Убрать подписку «\(sub.title)»?"), isPresented: $confirmDelete) {
+                    Button(L("Убрать"), role: .destructive) { model.deleteSubscription(sub.id) }
+                } message: { Text(L("Серверы останутся в списке, но перестанут обновляться, и остаток трафика пропадёт.")) }
+        }
+        .fixedSize()
+    }
+
+    /// Host, the last refresh (or its error) and the share used: tooltip only.
+    private var tooltip: String {
+        var lines = [sub.host]
+        if let e = sub.lastError { lines.append(L(e)) }
+        else if let d = sub.updatedAt { lines.append(L("обновлено") + " \(d.formatted(.relative(presentation: .named)))") }
+        if let total = sub.total, total > 0, let used = sub.used {
+            lines.append(L("Использовано") + ": \(Int((min(1, Double(used) / Double(total)) * 100).rounded()))%")
+        }
+        return lines.joined(separator: "\n")
     }
 }

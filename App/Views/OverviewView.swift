@@ -1,19 +1,25 @@
 import SwiftUI
-import Charts
 
 /// Screen title plus optional buttons. The owner wants titles only, so `subtitle` is accepted but not shown.
 struct ScreenHeader: View {
     var title: String
     var subtitle: String = ""
     var trailing: AnyView? = nil
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
 
+    /// The screen's name is no longer shown (the tab bar says where you are); the row stays only for actions and errors.
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title.uppercased()).font(Theme.display(26, .medium)).tracking(1)
+        if trailing != nil || model.lastError != nil {
+            row
+        }
+    }
+
+    private var row: some View {
+        HStack(alignment: .center) {
             Spacer()
             if let error = model.lastError {
-                Text(error).font(Theme.ui(11)).foregroundStyle(Theme.danger).lineLimit(1).truncationMode(.tail).frame(maxWidth: 420, alignment: .trailing)
+                Text(L(error)).font(Theme.ui(11)).foregroundStyle(Theme.danger).lineLimit(1).truncationMode(.tail).frame(maxWidth: 420, alignment: .trailing)
+                    .help(L(error))
             }
             if let trailing { trailing }
         }
@@ -21,8 +27,14 @@ struct ScreenHeader: View {
 }
 
 struct OverviewView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @State private var range = 1
+    /// Sort of the apps list: by traffic (busiest first) or by status (outputs in the VPN tab's order, then direct, block).
+    @State private var appSort: AppSort = .traffic
+    @State private var appSortAscending = false
+    /// Natural height of the default-route card; the apps and outputs card below it is cut to whole rows.
+    @State private var routeNatural: CGFloat = 150
+    @State private var refreshingExits = false
     private let ranges: [(String, TimeInterval)] = [("5М", 300), ("15М", 900), ("1Ч", 3600)]
 
     var body: some View {
@@ -36,14 +48,27 @@ struct OverviewView: View {
                 VStack(spacing: Theme.gap) {
                     HStack(alignment: .top, spacing: Theme.gap) {
                         heroCard.frame(width: heroW)
-                        VStack(spacing: Theme.gap) {
-                            routeCard
-                            summaryCard.frame(maxHeight: .infinity)
+                        GeometryReader { col in
+                            // The lists show whole rows only: the card below is cut to a row multiple and the route
+                            // card above takes the few points left over, so no half row peeks out at the bottom.
+                            let summaryH = Self.summaryHeight(column: col.size.height, route: routeNatural)
+                            VStack(spacing: Theme.gap) {
+                                routeCard(fill: true)
+                                    .frame(height: max(routeNatural, col.size.height - Theme.gap - summaryH))
+                                    .background(alignment: .top) {
+                                        // An invisible copy at its natural height, to measure it.
+                                        routeCard(fill: false).fixedSize(horizontal: false, vertical: true).hidden()
+                                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { routeNatural = $0 }
+                                            .accessibilityHidden(true).allowsHitTesting(false)
+                                    }
+                                    .tourAnchor("overview.route", radius: Theme.cardRadius)
+                                summaryCard.frame(height: summaryH)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                     }
                     .frame(height: topH)
-                    trafficCard.frame(maxHeight: .infinity)
+                    trafficCard.frame(maxHeight: .infinity).tourAnchor("overview.traffic", radius: Theme.cardRadius)
                 }
                 // One soft light for the whole screen, centred on the power button; every card lets it through.
                 .background(alignment: .topLeading) {
@@ -54,6 +79,7 @@ struct OverviewView: View {
             }
         }
         .tracksProtectionClock()
+        .tourAnchor("page.overview")
     }
 
     private var glowColor: (Color, Double) {
@@ -68,40 +94,74 @@ struct OverviewView: View {
     // MARK: Hero
 
     private var heroCard: some View {
-        // Status, button and kill switch as one centred group.
-        VStack(spacing: 22) {
-            PowerHero()
-            KillSwitchCard()
+        // Status, button and kill switch as one centred group, scaled to the card so it fills it with ~32 pt of air.
+        GeometryReader { geo in
+            let s = Self.heroScale(geo.size)
+            VStack(spacing: 22 * s) {
+                PowerHero(size: 164 * s, scale: s)
+                KillSwitchCard(scale: s)
+            }
+            // The status line's leading leaves extra air above its letters: 3.5 pt up evens the visible air top and bottom.
+            .offset(y: -3.5)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overviewSurface()
+        .tourAnchor("overview.power", radius: Theme.cardRadius)
+        .overlay(alignment: .topTrailing) { TourHelpButton(page: .overview).padding(8) }
+    }
+
+    /// Height of the hero composition at scale 1 (status line, button, kill switch row) and the air kept around it.
+    private static let heroBaseHeight: CGFloat = 330
+    private static let heroAir: CGFloat = 32
+
+    /// Largest scale that leaves `heroAir` on every side (the kill switch row is the widest part), never below 1,
+    /// capped so the button stays reasonable on a very tall window.
+    static func heroScale(_ card: CGSize) -> CGFloat {
+        let room = CGSize(width: card.width - 2 * heroAir, height: card.height - 2 * heroAir)
+        let byH = room.height / heroBaseHeight
+        var byW: CGFloat = 1
+        while byW < 1.6, KillSwitchCard.width(scale: byW + 0.01) <= room.width { byW += 0.01 }
+        return max(1, min(1.6, byH, byW))
     }
 
     // MARK: Default route + components
 
-    private var routeCard: some View {
+    /// Height of the apps/outputs card: its header, a whole number of 36 pt rows and the bottom padding.
+    static func summaryHeight(column: CGFloat, route: CGFloat) -> CGFloat {
+        let chrome = columnHeader + 14
+        let room = column - Theme.gap - route - chrome
+        let rows = max(1, floor(room / SummaryAppRow.height))
+        return chrome + rows * SummaryAppRow.height
+    }
+
+    /// `fill`: stretch to the height it is given, its content centred under the title (the measuring copy doesn't).
+    private func routeCard(fill: Bool) -> some View {
         let online = model.plan.exits.filter { model.health[$0.id]?.tone == .ok }.count
-        let picker = TargetMenu(current: model.plan.defaultTarget) { if let t = $0 { model.setDefault(t) } }
-            .help("Куда идут приложения без своего правила")
-        return Surface(title: "Маршрут по умолчанию", trailing: AnyView(picker)) {
+        let picker = TargetMenu(current: model.plan.defaultTarget, style: .field) { if let t = $0 { model.setDefault(t) } }
+            .help(L("Куда идут приложения без своего правила"))
+        return Surface(title: "Маршрут по умолчанию", trailing: AnyView(picker), fill: fill) {
             HStack(alignment: .top, spacing: 18) {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     defaultExitLine
+                    Rectangle().fill(Theme.lineStrong).frame(height: 1)
                     VStack(alignment: .leading, spacing: 7) {
                         CapsLabel(text: "Компоненты", size: 8)
                         ComponentStrip()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                Rectangle().fill(Theme.lineStrong).frame(width: 1).frame(maxHeight: .infinity)
                 VStack(spacing: 0) {
-                    KeyValueRow(key: "Выходы в работе", value: "\(online) / \(model.plan.exits.count)")
+                    KeyValueRow(key: "Серверы в работе", value: "\(online) / \(model.plan.exits.count)")
                     KeyValueRow(key: "Правил для приложений", value: "\(model.plan.apps.count)")
                     KeyValueRow(key: "Групп сайтов", value: "\(model.plan.sites.count)")
-                    KeyValueRow(key: "Движок", value: model.engineVersion.map { "sing-box \($0)" } ?? "не запущен")
+                    KeyValueRow(key: "Движок", value: model.engineVersion.map { "sing-box \($0)" } ?? L("не запущен"), divider: false)
                 }
                 .frame(width: 210)
             }
+            // The divider between the halves is as tall as the content, not the card.
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxHeight: fill ? .infinity : nil, alignment: .center)
         }
     }
 
@@ -113,28 +173,25 @@ struct OverviewView: View {
                 HStack(spacing: 10) {
                     ExitChip(exit: e, size: 34)
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(e.shownName).font(Theme.ui(13, .semibold)).lineLimit(1)
-                            if e.isGroup { AutoBadge() }
-                        }
-                        Text(h?.ip.map { "\($0)\(h?.country.map { " · \($0)" } ?? "")" } ?? (e.isGroup ? model.groupLine(e) : e.serverForDisplay))
+                        Text(e.shownName).font(Theme.ui(13, .semibold)).lineLimit(1)
+                        Text(h?.ip.map { "\($0)\(h?.country.map { " · \($0)" } ?? "")" } ?? model.serverLine(e))
                             .font(Theme.mono(10)).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
                             .textSelection(.enabled)
                     }
                     Spacer(minLength: 4)
                     VStack(alignment: .trailing, spacing: 3) {
                         StatusDot(tone: h?.tone ?? .neutral)
-                        Text(h?.latencyText ?? "—").font(Theme.display(12)).foregroundStyle(Theme.text2).lineLimit(1)
+                        Text(L(h?.latencyText ?? "—")).font(Theme.display(12)).foregroundStyle(Theme.text2).lineLimit(1)
                     }
                 }
                 .accessibilityElement(children: .combine)
             } else {
-                EmptyHint(text: "Выход удалён — выберите другой")
+                EmptyHint(text: "Сервер удалён — выберите другой")
             }
         case .direct:
-            fallbackLine(icon: "house", text: "Напрямую, с домашнего IP")
+            fallbackLine(icon: "house", text: L("Напрямую, с домашнего IP"))
         case .block:
-            fallbackLine(icon: "nosign", text: "Без правила — интернет закрыт", color: Theme.danger)
+            fallbackLine(icon: "nosign", text: L("Без правила — интернет закрыт"), color: Theme.danger)
         }
     }
 
@@ -150,52 +207,158 @@ struct OverviewView: View {
 
     // MARK: Apps + exits summary
 
-    private static let rowHeight: CGFloat = 36
-    private static let columnHeader: CGFloat = 30
+    /// Header band of both columns, from the card's top edge to the divider under it: the title row is centred in it,
+    /// so the space above the title equals the space below it, and the two dividers line up.
+    private static let columnHeader: CGFloat = 44
 
     private var summaryCard: some View {
         HStack(alignment: .top, spacing: 14) {
-            summaryColumn(title: "Приложения", count: model.plan.apps.count, section: .apps,
-                          empty: "Назначьте приложению выход на вкладке «Приложения»") { rows in
-                ForEach(model.plan.apps.prefix(rows)) { SummaryAppRow(route: $0) }
-            }
-            Rectangle().fill(Theme.line).frame(width: 1).frame(maxHeight: .infinity)
-            summaryColumn(title: "Выходы", count: model.plan.exits.count, section: .exits,
-                          empty: "Добавьте подписку или vless:// ссылку на вкладке «Выходы»") { rows in
-                ForEach(model.orderedExits.prefix(rows)) { SummaryExitRow(exit: $0) }
-            }
+            appsColumn
+            Rectangle().fill(Theme.line).frame(width: 1).frame(maxHeight: .infinity).padding(.top, 14)
+            exitsColumn
         }
-        .padding(14)
+        .padding(.horizontal, 14).padding(.bottom, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .overviewSurface()
     }
 
-    /// Shows as many rows as fit the height, so the card never overflows.
-    private func summaryColumn<Rows: View>(title: String, count: Int, section: Section, empty: String,
-                                           @ViewBuilder rows: @escaping (Int) -> Rows) -> some View {
-        GeometryReader { geo in
-            let fit = max(1, Int((geo.size.height - Self.columnHeader) / Self.rowHeight))
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(title.uppercased()).font(Theme.ui(11, .semibold)).tracking(1.1)
-                    Text("\(count)").font(Theme.display(12, .medium)).foregroundStyle(Theme.text2)
-                    Spacer()
-                    if count > fit {
-                        Text("ещё \(count - fit)").font(Theme.ui(10)).foregroundStyle(Theme.text2)
-                    }
-                    Button("Все") { model.section = section }.buttonStyle(.plain)
-                        .font(Theme.ui(10, .semibold)).foregroundStyle(Theme.accent)
-                        .accessibilityLabel("Все: \(title.lowercased())")
-                }
-                .frame(height: Self.columnHeader, alignment: .top)
-                if count == 0 {
-                    EmptyHint(text: empty)
-                } else {
-                    rows(fit)
-                }
+    /// Every app with a rule, filtered by status and sorted by current speed (then name); the list scrolls.
+    private var appsColumn: some View {
+        // Below 1 KB/s the row shows "—": such apps sort by name among themselves.
+        let rate = { (r: AppRoute) -> Double in let v = model.appRates[r.bundlePath] ?? 0; return v >= 1024 ? v : 0 }
+        let rank = { (r: AppRoute) -> Int in
+            switch r.target {
+            case .exit(let id): return model.orderedExits.firstIndex { $0.id == id } ?? 9_000
+            case .direct: return 9_001
+            case .block: return 9_002
             }
         }
-        .frame(maxWidth: .infinity)
+        let apps = model.plan.apps.sorted { a, b in
+            switch appSort {
+            case .traffic:
+                let ra = rate(a), rb = rate(b)
+                if ra != rb { return appSortAscending ? ra < rb : ra > rb }
+            case .status:
+                let ra = rank(a), rb = rank(b)
+                if ra != rb { return appSortAscending ? ra < rb : ra > rb }
+            }
+            return a.displayName.localizedStandardCompare(b.displayName) == .orderedAscending
+        }
+        return VStack(alignment: .leading, spacing: 0) {
+            columnTitle("Приложения", count: model.plan.apps.count) {
+                if !model.plan.apps.isEmpty {
+                    HStack(alignment: .center, spacing: 14) {
+                        SortHeader(title: "Статус", active: appSort == .status, ascending: appSortAscending, size: 8.5) { pickSort(.status) }
+                        SortHeader(title: "Трафик", active: appSort == .traffic, ascending: appSortAscending, size: 8.5) { pickSort(.traffic) }
+                    }
+                }
+            }
+            if model.plan.apps.isEmpty {
+                EmptyHint(text: "Назначьте приложению сервер на вкладке Apps")
+            } else {
+                // No scroll indicator: it would run over the traffic column at the right edge.
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(apps) { SummaryAppRow(route: $0, divider: $0.id != apps.last?.id) }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // The spot covers the card from its left, top and bottom edges to the column divider.
+        .tourAnchor("overview.apps", cardRadius: Theme.cardRadius, fit: EdgeInsets(top: 0, leading: 14, bottom: 14, trailing: 7))
+    }
+
+    enum AppSort { case status, traffic }
+
+    /// A click picks the order; a second click on the same one reverses it. Traffic starts with the busiest.
+    private func pickSort(_ key: AppSort) {
+        if appSort == key { appSortAscending.toggle() } else {
+            appSort = key
+            appSortAscending = key == .status
+        }
+    }
+
+    /// Every exit, in the VPN tab's order; «Обновить» re-checks them all.
+    private var exitsColumn: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            columnTitle("Серверы", count: model.plan.exits.count) {
+                if !model.plan.exits.isEmpty { refreshButton }
+            }
+            if model.plan.exits.isEmpty {
+                EmptyHint(text: "Добавьте подписку или ссылку на сервер на вкладке VPN")
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(model.orderedExits) { SummaryExitRow(exit: $0, divider: $0.id != model.orderedExits.last?.id) }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .tourAnchor("overview.exits", cardRadius: Theme.cardRadius, fit: EdgeInsets(top: 0, leading: 7, bottom: 14, trailing: 14))
+    }
+
+    private func columnTitle<Trailing: View>(_ title: String, count: Int, @ViewBuilder trailing: () -> Trailing) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 6) {
+                // On one baseline: Oswald digits and Montserrat caps have about the same cap height, so their
+                // tops and bottoms line up (centring the boxes left the digits lower).
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(L(title).uppercased()).font(Theme.ui(11, .semibold)).tracking(1.1).lineLimit(1).fixedSize()
+                    Text("\(count)").font(Theme.display(12, .medium)).foregroundStyle(Theme.text2).fixedSize()
+                }
+                Spacer(minLength: 6)
+                trailing()
+            }
+            // Centred between the card's 1 pt top border and the divider, so the visible gaps above and below match.
+            .padding(.top, 1)
+            .frame(height: Self.columnHeader - 1, alignment: .center)
+            Divider1()
+        }
+    }
+
+    private var refreshButton: some View {
+        Button(action: refreshExits) {
+            HStack(spacing: 5) {
+                if refreshingExits {
+                    ProgressView().controlSize(.mini).tint(Theme.accent).frame(width: 11, height: 11)
+                } else {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 9, weight: .bold))
+                }
+                Text(L("Обновить").uppercased()).font(Theme.ui(9, .semibold)).tracking(1).lineLimit(1)
+            }
+            .foregroundStyle(refreshingExits ? Theme.text2 : Theme.accent)
+            .padding(.horizontal, 8).frame(height: 20)
+            .background(Theme.accent.opacity(refreshingExits ? 0 : 0.06), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(refreshingExits ? Theme.line : Theme.accent.opacity(0.35), lineWidth: 1))
+            .fixedSize()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(refreshingExits)
+        .help(L("Проверить все серверы заново: задержку и IP"))
+        .accessibilityLabel(L("Обновить") + ": " + L("Серверы").lowercased())
+        .accessibilityValue(refreshingExits ? L("идёт проверка") : "")
+        .tourAnchor("overview.refresh", radius: 5, onEdge: true)
+    }
+
+    /// The model spreads the checks 0.3 s apart: stay busy until the last one has started and every check has answered.
+    private func refreshExits() {
+        refreshingExits = true
+        model.checkAll()
+        let spread = Double(model.plan.exits.count) * 0.3 + 0.6
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(spread))
+            var waited = 0.0
+            while !model.checking.isEmpty && waited < 30 {
+                try? await Task.sleep(for: .milliseconds(250))
+                waited += 0.25
+            }
+            refreshingExits = false
+        }
     }
 
     // MARK: Live traffic
@@ -218,7 +381,7 @@ struct OverviewView: View {
                             .lineLimit(1).minimumScaleFactor(0.7)
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Через выходы сейчас: \(Self.rate(now))")
+                    .accessibilityLabel(L("Через серверы сейчас") + ": " + Self.rate(now))
                     HStack(spacing: 0) {
                         directionStat("arrow.down", "Загрузка", model.downRate, Theme.accent)
                         Rectangle().fill(Theme.line).frame(width: 1, height: 26)
@@ -234,7 +397,7 @@ struct OverviewView: View {
                         plainStat("Соединений", "\(model.liveConnections)").padding(.leading, 12)
                         Rectangle().fill(Theme.line).frame(width: 1, height: 28)
                         plainStat("Напрямую", directShare.map { "\(Int(($0 * 100).rounded()))%" } ?? "—").padding(.leading, 12)
-                            .help("Доля трафика за час, ушедшая напрямую, мимо выходов")
+                            .help(L("Доля трафика за час, ушедшая напрямую, мимо серверов"))
                     }
                 }
                 .frame(width: 262)
@@ -282,7 +445,7 @@ struct OverviewView: View {
                         AppIcon(path: route.bundlePath, size: 15)
                         Text(route.displayName).font(Theme.ui(11, .medium)).lineLimit(1).truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        TargetGlyph(target: route.target, size: 15).help(model.targetName(route.target))
+                        TargetGlyph(target: route.target, size: 15).help(model.targetLabel(route.target))
                         Text(Self.rate(rate)).font(Theme.display(11)).monospacedDigit().foregroundStyle(Theme.text2)
                             .lineLimit(1).frame(width: 62, alignment: .trailing)
                     }
@@ -304,23 +467,28 @@ struct OverviewView: View {
         return all > 0 ? direct / all : nil
     }
 
-    static func rate(_ bytesPerSecond: Double) -> String { bytes(bytesPerSecond) + "/с" }
+    static func rate(_ bytesPerSecond: Double) -> String { bytes(bytesPerSecond) + (Lang.isRU ? "/с" : "/s") }
 
-    /// Binary units with Russian names (the shared formatter follows the bundle locale, which is English).
+    /// Binary units named in the interface language (the shared formatter follows the bundle locale, which is English).
     static func bytes(_ value: Double) -> String {
-        guard value.isFinite, value >= 1 else { return "0 КБ" }
-        let units = ["Б", "КБ", "МБ", "ГБ", "ТБ"]
+        let en = !Lang.isRU
+        let units = en ? ["B", "KB", "MB", "GB", "TB"] : ["Б", "КБ", "МБ", "ГБ", "ТБ"]
+        guard value.isFinite, value >= 1 else { return "0 " + units[1] }
         var v = value, i = 0
         while v >= 1024 && i < units.count - 1 { v /= 1024; i += 1 }
-        let number = i == 0 || v >= 100 ? String(format: "%.0f", v) : String(format: "%.1f", v).replacingOccurrences(of: ".", with: ",")
+        let number = i == 0 || v >= 100 ? String(format: "%.0f", v) : String(format: "%.1f", v).replacingOccurrences(of: ".", with: en ? "." : ",")
         return "\(number) \(units[i])"
     }
 }
 
-/// One app in the overview summary: icon, name, where it goes, current speed.
+/// One app in the overview summary: icon, name, where it goes (plain text, no pill), current speed.
 struct SummaryAppRow: View {
-    @EnvironmentObject var model: AppModel
+    /// Row height of both overview lists (apps and outputs); the card is cut to a multiple of it.
+    static let height: CGFloat = 36
+    @Environment(AppModel.self) var model
     var route: AppRoute
+    /// Dividers go between rows only: the last one has none under it.
+    var divider = true
     var body: some View {
         let rate = model.appRates[route.bundlePath] ?? 0
         HStack(spacing: 6) {
@@ -328,68 +496,56 @@ struct SummaryAppRow: View {
             Text(route.displayName).font(Theme.ui(12, .medium)).lineLimit(1).truncationMode(.tail)
                 .frame(minWidth: 44, maxWidth: .infinity, alignment: .leading)
                 .help(route.displayName)
-            Pill(text: route.target == .block ? "Блок" : Self.short(Self.targetShown(model, route.target)),
-                 color: model.targetTone(route.target) == .blocked ? Theme.danger : (route.target == .direct ? Theme.text2 : Theme.accent))
-                .fixedSize()
-                .frame(width: 84, alignment: .leading)
-                .help(model.targetName(route.target))
+            RouteLabel(target: route.target, short: true)
+                .frame(width: 96, alignment: .leading)
             Text(rate >= 1024 ? OverviewView.rate(rate) : "—")
                 .font(Theme.display(11)).foregroundStyle(Theme.text2).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
                 .frame(width: 44, alignment: .trailing)
         }
-        .frame(height: 36)
-        .overlay(alignment: .bottom) { Divider1() }
+        .frame(height: SummaryAppRow.height)
+        .overlay(alignment: .bottom) { if divider { Divider1() } }
         .accessibilityElement(children: .combine)
     }
-
-    /// Exit targets by their shown name (no flags, no "Авто:" prefix).
-    static func targetShown(_ model: AppModel, _ t: RouteTarget) -> String {
-        if case .exit(let id) = t, let e = model.exit(id) { return e.shownName }
-        return model.targetName(t)
-    }
-
-    /// Pill labels stay whole up to 9 letters; longer exit names get an ellipsis (full name in the tooltip).
-    static func short(_ s: String) -> String { s.count > 8 ? String(s.prefix(7)) + "…" : s }
 }
 
 /// One exit in the overview summary: chip, name, IP, status and latency.
 struct SummaryExitRow: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var exit: ExitProfile
+    /// Dividers go between rows only: the last one has none under it.
+    var divider = true
     var body: some View {
         let h = model.health[exit.id]
         HStack(spacing: 8) {
             ExitChip(exit: exit, size: 24)
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    Text(exit.shownName).font(Theme.ui(12, .semibold)).lineLimit(1)
-                    if exit.isGroup { AutoBadge() }
-                }
-                Text(exit.isGroup ? model.groupLine(exit) : (h?.ip.map { "\($0)\(h?.country.map { " · \($0)" } ?? "")" } ?? exit.serverForDisplay))
+                Text(exit.shownName).font(Theme.ui(12, .semibold)).lineLimit(1)
+                // IP · country for every exit, auto groups included; before the first check, the server.
+                Text(h?.ip.map { "\($0)\(h?.country.map { " · \($0)" } ?? "")" } ?? (model.serverLine(exit).isEmpty ? " " : model.serverLine(exit)))
                     .font(Theme.mono(9)).foregroundStyle(Theme.text2).lineLimit(1).truncationMode(.middle)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             StatusDot(tone: h?.tone ?? .neutral)
-            Text(h?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—")
+            Text(L(h?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—"))
                 .font(Theme.display(11)).foregroundStyle(Theme.text2).monospacedDigit().lineLimit(1)
                 .frame(minWidth: 44, alignment: .trailing)
         }
-        .frame(height: 36)
-        .overlay(alignment: .bottom) { Divider1() }
+        .frame(height: SummaryAppRow.height)
+        .overlay(alignment: .bottom) { if divider { Divider1() } }
         .accessibilityElement(children: .combine)
-        .accessibilityValue(h?.label ?? "не проверен")
+        .accessibilityValue(L(h?.label ?? "не проверен"))
     }
 }
 
 struct SetupBanner: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-            Text("СЛУЖБА НЕ УСТАНОВЛЕНА").font(Theme.ui(11, .bold)).tracking(1).foregroundStyle(Theme.warning)
-            Text("Без неё правила не действуют. Установка — одна команда в Терминале.").font(Theme.ui(11)).foregroundStyle(Theme.text2)
+            Text(L("Служба не установлена").uppercased()).font(Theme.ui(11, .bold)).tracking(1).foregroundStyle(Theme.warning)
+            Text(L("Без неё правила не действуют. Установка — одна команда в Терминале.")).font(Theme.ui(11)).foregroundStyle(Theme.text2)
             Spacer()
-            Button("Как установить") { model.section = .system }.buttonStyle(OutlineButtonStyle(color: Theme.warning))
+            Button(L("Как установить")) { model.section = .system }.buttonStyle(OutlineButtonStyle(color: Theme.warning))
         }
         .padding(.horizontal, 14).frame(height: 42)
         .background(Theme.warning.opacity(0.07), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
@@ -413,7 +569,7 @@ struct KPICard: View {
             }
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(value).font(Theme.display(28, .medium))
-                Text(unit.uppercased()).font(Theme.ui(10, .semibold)).foregroundStyle(Theme.text2).lineLimit(1)
+                Text(L(unit).uppercased()).font(Theme.ui(10, .semibold)).foregroundStyle(Theme.text2).lineLimit(1)
             }
             Sparkline(values: series.isEmpty ? [0, 0] : series, color: tone == .blocked ? Theme.danger : Theme.accent)
                 .frame(height: 22)
@@ -425,8 +581,10 @@ struct KPICard: View {
     }
 }
 
-/// Traffic through exits, ready to draw: the top 3 exits of the range plus the rest merged,
-/// each averaged into ~72 time buckets and smoothed, so 1-second samples don't turn into spikes.
+/// Traffic through exits, ready to draw: the top 3 exits of the range plus the rest merged.
+/// No smoothing: every poll is its own point while they fit (5 minutes), longer ranges average a few polls
+/// per bucket, so the line keeps the real noise like the menu bar graph. A stretch with no samples (Lanes
+/// was closed) drops to zero instead of a straight line across it.
 struct TrafficSeries: Identifiable {
     struct Point: Identifiable { var date: Date; var value: Double; var id: Date { date } }
     var id: String
@@ -434,7 +592,8 @@ struct TrafficSeries: Identifiable {
     var color: Color
     var points: [Point]
 
-    static let buckets = 72
+    /// Points per line at most; polls come every ~2 s, so 5 minutes is drawn sample by sample.
+    static let maxBuckets = 300
 
     @MainActor static func build(model: AppModel, range: TimeInterval, now: Date = Date()) -> [TrafficSeries] {
         let cutoff = now.addingTimeInterval(-range)
@@ -458,24 +617,30 @@ struct TrafficSeries: Identifiable {
         let palette: [Color] = [Theme.accent, Theme.violet, Theme.gold]
         var groups: [(id: String, name: String, color: Color, tags: Set<String>)] =
             top.enumerated().map { i, t in (t, name(t), palette[i], [t]) }
-        if !rest.isEmpty { groups.append(("rest", "Остальные", Theme.axis, rest)) }
+        if !rest.isEmpty { groups.append(("rest", L("Остальные"), Theme.axis, rest)) }
 
+        let buckets = max(1, min(maxBuckets, Int(range / 2)))
         let width = range / Double(buckets)
+        let gap = max(12, width * 3)
         return groups.map { g in
             var sum = [Double](repeating: 0, count: buckets), count = [Int](repeating: 0, count: buckets)
+            var last = [Date](repeating: .distantPast, count: buckets)
             for p in pts {
                 let i = min(buckets - 1, max(0, Int(p.date.timeIntervalSince(cutoff) / width)))
                 sum[i] += g.tags.reduce(0) { $0 + (p.rates[$1] ?? 0) }
                 count[i] += 1
+                last[i] = max(last[i], p.date)
             }
-            let raw: [(Int, Double)] = (0..<buckets).compactMap { i in count[i] > 0 ? (i, sum[i] / Double(count[i])) : nil }
-            // Moving average over three neighbouring buckets.
-            let smooth = raw.indices.map { k -> Point in
-                let window = raw[max(0, k - 1)...min(raw.count - 1, k + 1)].map(\.1)
-                return Point(date: cutoff.addingTimeInterval((Double(raw[k].0) + 0.5) * width),
-                             value: window.reduce(0, +) / Double(window.count))
+            var line: [Point] = []
+            for i in 0..<buckets where count[i] > 0 {
+                let date = count[i] == 1 ? last[i] : cutoff.addingTimeInterval((Double(i) + 0.5) * width)
+                if let prev = line.last, date.timeIntervalSince(prev.date) > gap {
+                    line.append(Point(date: prev.date.addingTimeInterval(1), value: 0))
+                    line.append(Point(date: date.addingTimeInterval(-1), value: 0))
+                }
+                line.append(Point(date: date, value: sum[i] / Double(count[i])))
             }
-            return TrafficSeries(id: g.id, name: g.name, color: g.color, points: smooth)
+            return TrafficSeries(id: g.id, name: g.name, color: g.color, points: line)
         }
     }
 }
@@ -496,55 +661,84 @@ struct TrafficLegend: View {
     }
 }
 
+/// Drawn in one Canvas pass instead of Swift Charts: up to 4 lines × 300 points redrawn every poll stays cheap,
+/// so the dashboard doesn't stutter. Same look: Y grid with labels on the left, three time labels inside the range.
 struct TrafficChart: View {
     var range: TimeInterval
     var series: [TrafficSeries]
 
+    private static let labelWidth: CGFloat = 58
+    private static let axisHeight: CGFloat = 16
+    private static let labelFont = Theme.ui(8.5)
+
     var body: some View {
-        let now = Date()
         let peak = series.flatMap(\.points).map(\.value).max() ?? 0
-        let mb = peak >= 1024 * 1024
-        let div = mb ? 1024.0 * 1024 : 1024
-        let unit = mb ? "МБ/с" : "КБ/с"
         if series.isEmpty || peak <= 0 {
-            EmptyHint(text: "График появится, когда через выходы пойдёт трафик")
+            EmptyHint(text: "График появится, когда через серверы пойдёт трафик")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            Chart {
-                ForEach(series) { s in
-                    ForEach(s.points) { p in
-                        AreaMark(x: .value("Время", p.date), yStart: .value(unit, 0), yEnd: .value(unit, p.value / div),
-                                 series: .value("Выход", s.name))
-                            .foregroundStyle(LinearGradient(colors: [s.color.opacity(0.13), s.color.opacity(0)],
-                                                            startPoint: .top, endPoint: .bottom))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Время", p.date), y: .value(unit, p.value / div), series: .value("Выход", s.name))
-                            .foregroundStyle(s.color)
-                            .lineStyle(StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
-                            .interpolationMethod(.monotone)
-                    }
+            let now = Date()
+            // MB as soon as the axis would reach 1000 KB, so it never says «1 000 КБ/с».
+            let mb = peak * 1.15 >= 1000 * 1024
+            let div = mb ? 1024.0 * 1024 : 1024
+            let unit = Lang.isRU ? (mb ? "МБ/с" : "КБ/с") : (mb ? "MB/s" : "KB/s")
+            let top = peak / div * 1.15
+            let step = Self.niceStep(top / 4)
+            let ticks = stride(from: 0.0, through: top, by: step).map { $0 }
+            let start = now.addingTimeInterval(-range)
+            let timeFormat = Date.FormatStyle.dateTime.hour().minute()
+            Canvas { ctx, size in
+                let plot = CGRect(x: Self.labelWidth, y: 4, width: max(1, size.width - Self.labelWidth),
+                                  height: max(1, size.height - Self.axisHeight - 4))
+                func y(_ v: Double) -> CGFloat { plot.maxY - CGFloat(v / top) * plot.height }
+                func x(_ d: Date) -> CGFloat { plot.minX + CGFloat(d.timeIntervalSince(start) / range) * plot.width }
+                let labelColor = Theme.axis.opacity(0.75)
+
+                for t in ticks {
+                    var grid = Path()
+                    grid.move(to: CGPoint(x: plot.minX, y: y(t)))
+                    grid.addLine(to: CGPoint(x: plot.maxX, y: y(t)))
+                    ctx.stroke(grid, with: .color(Theme.lineStrong.opacity(0.7)), lineWidth: 0.5)
+                    let text = t == 0 ? "0" : "\(t.formatted(.number.precision(.fractionLength(0...2)))) \(unit)"
+                    ctx.draw(Text(text).font(Self.labelFont).foregroundColor(labelColor),
+                             at: CGPoint(x: plot.minX - 8, y: y(t)), anchor: .trailing)
+                }
+                for f in [0.25, 0.5, 0.75] {
+                    let d = start.addingTimeInterval(range * f)
+                    ctx.draw(Text(d.formatted(timeFormat)).font(Self.labelFont).foregroundColor(labelColor),
+                             at: CGPoint(x: x(d), y: plot.maxY + 4), anchor: .top)
+                }
+
+                var clipped = ctx
+                clipped.clip(to: Path(plot.insetBy(dx: 0, dy: -2)))
+                // The rest first, the busiest exit last, so it stays on top.
+                for s in series.reversed() where s.points.count > 0 {
+                    let pts = s.points.map { CGPoint(x: x($0.date), y: y($0.value / div)) }
+                    var line = Path()
+                    line.move(to: pts[0])
+                    for p in pts.dropFirst() { line.addLine(to: p) }
+                    var area = line
+                    area.addLine(to: CGPoint(x: pts[pts.count - 1].x, y: plot.maxY))
+                    area.addLine(to: CGPoint(x: pts[0].x, y: plot.maxY))
+                    area.closeSubpath()
+                    clipped.fill(area, with: .linearGradient(Gradient(colors: [s.color.opacity(0.13), s.color.opacity(0)]),
+                                                             startPoint: CGPoint(x: 0, y: plot.minY),
+                                                             endPoint: CGPoint(x: 0, y: plot.maxY)))
+                    clipped.stroke(line, with: .color(s.color),
+                                   style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
                 }
             }
-            .chartLegend(.hidden)
-            .chartXScale(domain: now.addingTimeInterval(-range)...now)
-            .chartYScale(domain: 0...(peak / div * 1.15))
-            .chartXAxis {
-                // Inner points only, so no label is clipped at the edges.
-                AxisMarks(values: [0.25, 0.5, 0.75].map { now.addingTimeInterval(-range * (1 - $0)) }) { _ in
-                    AxisValueLabel(format: .dateTime.hour().minute()).font(Theme.ui(8.5)).foregroundStyle(Theme.axis.opacity(0.75))
-                }
-            }
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { v in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.lineStrong.opacity(0.7))
-                    AxisValueLabel {
-                        if let d = v.as(Double.self) { Text(d == 0 ? "0" : "\(d.formatted(.number.precision(.fractionLength(0...1)))) \(unit)") }
-                    }
-                    .font(Theme.ui(8.5)).foregroundStyle(Theme.axis.opacity(0.75))
-                }
-            }
-            .accessibilityLabel("График трафика по выходам")
+            .accessibilityElement()
+            .accessibilityLabel(L("График трафика по серверам"))
         }
+    }
+
+    /// 1, 2, 2.5 or 5 times a power of ten, at least `raw`.
+    static func niceStep(_ raw: Double) -> Double {
+        guard raw > 0, raw.isFinite else { return 1 }
+        let p = pow(10, floor(log10(raw)))
+        for m in [1, 2, 2.5, 5, 10] where m * p >= raw { return m * p }
+        return 10 * p
     }
 }
 
@@ -579,13 +773,15 @@ struct Surface<Content: View>: View {
     var title: String?
     var trailing: AnyView?
     var padding: CGFloat = 14
+    /// Take all the height offered (the content decides where it sits), instead of hugging the content.
+    var fill = false
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let title {
                 HStack {
-                    Text(title.uppercased()).font(Theme.ui(11, .semibold)).tracking(1.1).foregroundStyle(Theme.text)
+                    Text(L(title).uppercased()).font(Theme.ui(11, .semibold)).tracking(1.1).foregroundStyle(Theme.text)
                     Spacer()
                     if let trailing { trailing }
                 }
@@ -593,7 +789,7 @@ struct Surface<Content: View>: View {
             content
         }
         .padding(padding)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: fill ? .infinity : nil, alignment: .topLeading)
         .overviewSurface()
     }
 }
@@ -601,6 +797,6 @@ struct Surface<Content: View>: View {
 struct EmptyHint: View {
     var text: String
     var body: some View {
-        Text(text).font(Theme.ui(11)).foregroundStyle(Theme.text2).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+        Text(L(text)).font(Theme.ui(11)).foregroundStyle(Theme.text2).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
     }
 }

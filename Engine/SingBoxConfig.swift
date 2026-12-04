@@ -21,14 +21,14 @@ enum SingBoxConfig {
 
         var errorDescription: String? {
             switch self {
-            case .unknownExit(let w): return "Правило «\(w)» ссылается на удалённый выход"
+            case .unknownExit(let w): return "Правило «\(w)» ссылается на удалённый сервер"
             case .emptySite(let w): return "В группе сайтов «\(w)» нет ни одного корректного домена или IP"
-            case .duplicateExit(let w): return "Выход «\(w)» добавлен дважды"
-            case .portClash: return "Порт управления пересекается с портами проверки выходов"
-            case .tooManyExits: return "Не больше \(RoutingPlan.maxExits) выходов"
-            case .emptyExit(let w): return "У выхода «\(w)» нет ни ссылки, ни прокси"
-            case .badChain(let w): return "Прокси «\(w)» можно пустить только через существующий VLESS-выход или авто-группу"
-            case .badGroup(let w): return "В авто-группе «\(w)» должны быть только существующие VLESS-выходы"
+            case .duplicateExit(let w): return "Сервер «\(w)» добавлен дважды"
+            case .portClash: return "Порт управления пересекается с портами проверки серверов"
+            case .tooManyExits: return "Не больше \(RoutingPlan.maxExits) серверов"
+            case .emptyExit(let w): return "У сервера «\(w)» нет ни ссылки, ни прокси"
+            case .badChain(let w): return "Прокси «\(w)» можно пустить только через существующий сервер (не прокси) или авто-группу"
+            case .badGroup(let w): return "В авто-группе «\(w)» должны быть только существующие серверы (не прокси и не группы)"
             }
         }
     }
@@ -64,15 +64,17 @@ enum SingBoxConfig {
         let probeRange = plan.probeBasePort..<(plan.probeBasePort + max(plan.exits.count, 1))
         if probeRange.contains(plan.controllerPort) { throw BuildError.portClash }
         for e in plan.exits {
-            guard e.link != nil || e.proxy != nil || e.isGroup else { throw BuildError.emptyExit(e.name) }
+            guard e.isServer || e.proxy != nil || e.isGroup else { throw BuildError.emptyExit(e.name) }
+            // One kind per exit.
+            guard [e.link != nil, e.server != nil, e.proxy != nil, e.isGroup].filter({ $0 }).count == 1 else { throw BuildError.emptyExit(e.name) }
             if let members = e.group, !members.isEmpty {
-                // VLESS servers only: no groups in groups, no proxies (their IP would change on a switch).
-                guard e.link == nil, e.proxy == nil, e.via == nil, Set(members).count == members.count,
-                      members.allSatisfy({ m in m != e.id && plan.exit(m)?.link != nil }) else { throw BuildError.badGroup(e.name) }
+                // Servers only: no groups in groups, no proxies (their IP would change on a switch).
+                guard e.via == nil, Set(members).count == members.count,
+                      members.allSatisfy({ m in m != e.id && plan.exit(m)?.isServer == true }) else { throw BuildError.badGroup(e.name) }
             }
             if let via = e.via {
-                // One hop only, through a VLESS exit or an auto group of them: no loops, no proxy-through-proxy.
-                guard e.proxy != nil, via != e.id, let hop = plan.exit(via), hop.link != nil || hop.isGroup else { throw BuildError.badChain(e.name) }
+                // One hop only, through a server exit or an auto group of them: no loops, no proxy-through-proxy.
+                guard e.proxy != nil, via != e.id, let hop = plan.exit(via), hop.isServer || hop.isGroup else { throw BuildError.badChain(e.name) }
             }
         }
 
@@ -105,10 +107,14 @@ enum SingBoxConfig {
 
         // Outbounds
         var outbounds: [[String: Any]] = [["type": "direct", "tag": "direct"]]
-        outbounds += plan.exits.map { e in
-            if let p = e.proxy { return proxyOutbound(e, p, via: e.via.flatMap(plan.exit)) }
-            if let members = e.group, !members.isEmpty { return groupOutbound(e, members: members.compactMap(plan.exit)) }
-            return vlessOutbound(e)
+        // WireGuard is an endpoint in sing-box 1.11+, not an outbound; rules and groups use its tag the same way.
+        var endpoints: [[String: Any]] = []
+        for e in plan.exits {
+            if let p = e.proxy { outbounds.append(proxyOutbound(e, p, via: e.via.flatMap(plan.exit))) }
+            else if let members = e.group, !members.isEmpty { outbounds.append(groupOutbound(e, members: members.compactMap(plan.exit))) }
+            else if let srv = e.server, srv.kind == .wireguard { endpoints.append(wireGuardEndpoint(e, srv)) }
+            else if let srv = e.server { outbounds.append(serverOutbound(e, srv)) }
+            else { outbounds.append(vlessOutbound(e)) }
         }
 
         // Route rules
@@ -206,7 +212,7 @@ enum SingBoxConfig {
             ["query_type": ["A", "AAAA"], "action": "route", "server": "dns-fake"],
         ]
 
-        return [
+        var config: [String: Any] = [
             "log": ["level": "info", "timestamp": true],
             "dns": [
                 "servers": servers,
@@ -221,6 +227,8 @@ enum SingBoxConfig {
                 "clash_api": ["external_controller": "127.0.0.1:\(plan.controllerPort)", "secret": plan.controllerSecret],
             ],
         ]
+        if !endpoints.isEmpty { config["endpoints"] = endpoints }
+        return config
     }
 
     /// Processes allowed to sync the clock directly when the default exit can't carry UDP.
@@ -258,6 +266,11 @@ enum SingBoxConfig {
         if p.kind == .socks5 { o["version"] = "5" }
         if let u = p.username { o["username"] = u }
         if let pw = p.password { o["password"] = pw }
+        if p.usesTLS, let name = p.tlsServerName {
+            var tls: [String: Any] = ["enabled": true, "server_name": name]
+            if let pin = p.tlsPin { tls["certificate_public_key_sha256"] = [pin] }
+            o["tls"] = tls
+        }
         if let via { o["detour"] = via.tag }
         return o
     }
@@ -273,39 +286,134 @@ enum SingBoxConfig {
         if let flow = l.flow, case .tcp = l.transport { o["flow"] = flow }
 
         if l.security != .none {
-            var tls: [String: Any] = ["enabled": true]
-            if let sni = l.sni { tls["server_name"] = sni }
-            if !l.alpn.isEmpty { tls["alpn"] = l.alpn }
-            if l.allowInsecure && l.security == .tls { tls["insecure"] = true }
-            if l.security == .reality || l.fingerprint != nil {
-                tls["utls"] = ["enabled": true, "fingerprint": l.fingerprint ?? "chrome"]
-            }
-            if l.security == .reality {
-                var reality: [String: Any] = ["enabled": true, "public_key": l.publicKey ?? ""]
-                if let sid = l.shortID { reality["short_id"] = sid }
-                tls["reality"] = reality
-            }
-            o["tls"] = tls
+            o["tls"] = tlsOptions(security: l.security, sni: l.sni, alpn: l.alpn, insecure: l.allowInsecure,
+                                  fingerprint: l.fingerprint, publicKey: l.publicKey, shortID: l.shortID)
         }
+        if let t = transportOptions(l.transport) { o["transport"] = t }
+        return o
+    }
 
-        switch l.transport {
-        case .tcp: break
+    static func tlsOptions(security: VLESSLink.Security, sni: String?, alpn: [String], insecure: Bool,
+                           fingerprint: String?, publicKey: String?, shortID: String?) -> [String: Any] {
+        var tls: [String: Any] = ["enabled": true]
+        if let sni { tls["server_name"] = sni }
+        if !alpn.isEmpty { tls["alpn"] = alpn }
+        if insecure && security == .tls { tls["insecure"] = true }
+        if security == .reality || fingerprint != nil {
+            tls["utls"] = ["enabled": true, "fingerprint": fingerprint ?? "chrome"]
+        }
+        if security == .reality {
+            var reality: [String: Any] = ["enabled": true, "public_key": publicKey ?? ""]
+            if let shortID { reality["short_id"] = shortID }
+            tls["reality"] = reality
+        }
+        return tls
+    }
+
+    static func transportOptions(_ transport: VLESSLink.Transport) -> [String: Any]? {
+        switch transport {
+        case .tcp: return nil
         case let .ws(path, host, early):
             var t: [String: Any] = ["type": "ws", "path": path]
             if let host { t["headers"] = ["Host": host] }
             if let early { t["max_early_data"] = early; t["early_data_header_name"] = "Sec-WebSocket-Protocol" }
-            o["transport"] = t
+            return t
         case let .grpc(service):
-            o["transport"] = ["type": "grpc", "service_name": service]
+            return ["type": "grpc", "service_name": service]
         case let .http(path, hosts):
             var t: [String: Any] = ["type": "http", "path": path]
             if !hosts.isEmpty { t["host"] = hosts }
-            o["transport"] = t
+            return t
         case let .httpUpgrade(path, host):
             var t: [String: Any] = ["type": "httpupgrade", "path": path]
             if let host { t["host"] = host }
-            o["transport"] = t
+            return t
         }
+    }
+
+    /// WireGuard endpoint: one peer that takes all traffic (the server).
+    static func wireGuardEndpoint(_ e: ExitProfile, _ s: ServerLink) -> [String: Any] {
+        var peer: [String: Any] = [
+            "address": s.host, "port": s.port, "public_key": s.publicKey ?? "",
+            "allowed_ips": ["0.0.0.0/0", "::/0"], "persistent_keepalive_interval": 25,
+        ]
+        if let psk = s.preSharedKey { peer["pre_shared_key"] = psk }
+        if !s.reserved.isEmpty { peer["reserved"] = s.reserved }
+        var o: [String: Any] = [
+            "type": "wireguard", "tag": e.tag, "system": false,
+            "address": s.localAddresses, "private_key": s.password, "peers": [peer],
+        ]
+        if let mtu = s.mtu { o["mtu"] = mtu }
+        return o
+    }
+
+    /// Hysteria2, Hysteria, TUIC, AnyTLS, Trojan, Shadowsocks and VMess outbounds.
+    static func serverOutbound(_ e: ExitProfile, _ s: ServerLink) -> [String: Any] {
+        var o: [String: Any] = ["tag": e.tag, "server": s.host, "server_port": s.port]
+        switch s.kind {
+        case .hysteria2:
+            o["type"] = "hysteria2"
+            o["password"] = s.password
+            if !s.serverPorts.isEmpty { o["server_ports"] = s.serverPorts; o["hop_interval"] = "30s" }
+            if let obfs = s.obfsPassword { o["obfs"] = ["type": "salamander", "password": obfs] }
+            var tls: [String: Any] = ["enabled": true, "alpn": s.alpn.isEmpty ? ["h3"] : s.alpn]
+            if let sni = s.sni { tls["server_name"] = sni }
+            if s.allowInsecure { tls["insecure"] = true }
+            o["tls"] = tls
+            return o
+        case .hysteria:
+            o["type"] = "hysteria"
+            if !s.password.isEmpty { o["auth_str"] = s.password }
+            o["up_mbps"] = s.upMbps
+            o["down_mbps"] = s.downMbps
+            if !s.serverPorts.isEmpty { o["server_ports"] = s.serverPorts; o["hop_interval"] = "30s" }
+            if let obfs = s.obfsPassword { o["obfs"] = obfs }
+            var tls: [String: Any] = ["enabled": true, "alpn": s.alpn.isEmpty ? ["hysteria"] : s.alpn]
+            if let sni = s.sni { tls["server_name"] = sni }
+            if s.allowInsecure { tls["insecure"] = true }
+            o["tls"] = tls
+            return o
+        case .tuic:
+            o["type"] = "tuic"
+            o["uuid"] = s.uuid
+            o["password"] = s.password
+            if let c = s.congestion { o["congestion_control"] = c }
+            if let m = s.udpRelayMode { o["udp_relay_mode"] = m }
+            var tls: [String: Any] = ["enabled": true, "alpn": s.alpn.isEmpty ? ["h3"] : s.alpn]
+            if let sni = s.sni { tls["server_name"] = sni }
+            if s.allowInsecure { tls["insecure"] = true }
+            o["tls"] = tls
+            return o
+        case .wireguard:
+            // Built as an endpoint (wireGuardEndpoint); never reached for a valid plan.
+            return ["type": "block", "tag": e.tag]
+        case .anytls:
+            o["type"] = "anytls"
+            o["password"] = s.password
+        case .shadowsocks:
+            o["type"] = "shadowsocks"
+            o["method"] = s.method
+            o["password"] = s.password
+            if let plugin = s.plugin {
+                o["plugin"] = plugin
+                if let opts = s.pluginOpts { o["plugin_opts"] = opts }
+            }
+            return o
+        case .trojan:
+            o["type"] = "trojan"
+            o["password"] = s.password
+        case .vmess:
+            o["type"] = "vmess"
+            o["uuid"] = s.uuid
+            o["security"] = s.method
+            o["alter_id"] = s.alterID
+            o["packet_encoding"] = "xudp"
+        }
+        if s.security != .none {
+            o["tls"] = tlsOptions(security: s.security, sni: s.sni, alpn: s.alpn, insecure: s.allowInsecure,
+                                  fingerprint: s.fingerprint, publicKey: s.publicKey, shortID: s.shortID)
+        }
+        if let t = transportOptions(s.transport) { o["transport"] = t }
         return o
     }
 }

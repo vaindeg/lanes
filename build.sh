@@ -27,6 +27,9 @@ universal "$APP/Contents/MacOS/Lanes" -parse-as-library Engine/*.swift App/*.swi
 cp App/Info.plist "$APP/Contents/Info.plist"
 cp App/Resources/Fonts/*.ttf "$APP/Contents/Resources/Fonts/"
 cp App/Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# GPL-3.0 for the bundled sing-box (its licence, the Lanes patch and where its source is), OFL for the fonts.
+mkdir -p "$APP/Contents/Resources/Licenses"
+cp Licenses/*.txt Vendor/sing-box-lanes.patch Vendor/README-sing-box.md "$APP/Contents/Resources/Licenses/"
 cp Daemon/*.sh Daemon/*.plist "$APP/Contents/Resources/Daemon/"
 cp build/bin/sing-box build/bin/lanes-helper "$APP/Contents/Resources/bin/"
 codesign --force --deep --sign - "$APP" 2>/dev/null
@@ -35,5 +38,8 @@ echo "app: ok ($APP)"
 # Keep the copy in Applications current once it is installed there.
 if [ -d /Applications/Lanes.app ]; then
   rm -rf /Applications/Lanes.app && ditto "$APP" /Applications/Lanes.app
+  # A fresh date and a re-registration, so Finder and the Dock pick up a changed icon instead of their cached one.
+  touch /Applications/Lanes.app
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/Lanes.app 2>/dev/null || true
   echo "app: updated /Applications/Lanes.app"
 fi

@@ -104,14 +104,27 @@ struct ClashAPI {
         return r
     }
 
-    func version() async -> String? {
-        guard let (data, resp) = try? await session.data(for: request("/version")),
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let v = obj["version"] as? String, v.hasPrefix("sing-box") else { return nil }
+    func version() async -> String? { await versionResult().version }
+
+    /// Short text for a failed API call, for the log ("-1001 The request timed out.", "HTTP 401").
+    static func describe(_ error: Error) -> String {
+        if let u = error as? URLError { return "\(u.code.rawValue) \(u.localizedDescription)" }
+        let ns = error as NSError
+        return "\(ns.domain) \(ns.code) \(ns.localizedDescription)"
+    }
+
+    /// The version, or why there is none.
+    func versionResult() async -> (version: String?, error: String?) {
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await session.data(for: request("/version")) } catch { return (nil, Self.describe(error)) }
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else { return (nil, "HTTP \(code)") }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let v = obj["version"] as? String else { return (nil, "ответ без версии") }
         // Another Clash-style client on this port is not our engine.
+        guard v.hasPrefix("sing-box") else { return (nil, "на порту отвечает не sing-box") }
         let trimmed = v.dropFirst("sing-box".count).trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? "?" : trimmed
+        return (trimmed.isEmpty ? "?" : trimmed, nil)
     }
 
     /// The engine's log as it happens (sing-box streams one JSON object per line on /logs).
@@ -142,10 +155,14 @@ struct ClashAPI {
         }
     }
 
-    func connections() async -> EngineSnapshot? {
-        guard let (data, resp) = try? await session.data(for: request("/connections")),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return try? JSONDecoder().decode(EngineSnapshot.self, from: data)
+    func connections() async -> EngineSnapshot? { await connectionsResult().snapshot }
+
+    func connectionsResult() async -> (snapshot: EngineSnapshot?, error: String?) {
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await session.data(for: request("/connections")) } catch { return (nil, Self.describe(error)) }
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else { return (nil, "HTTP \(code)") }
+        do { return (try JSONDecoder().decode(EngineSnapshot.self, from: data), nil) } catch { return (nil, "ответ не разобран: \(error.localizedDescription)") }
     }
 
     /// Round trip through the exit in ms, nil when it did not answer.
@@ -157,15 +174,25 @@ struct ClashAPI {
         return obj["now"] as? String
     }
 
-    func delay(tag: String) async -> Int? {
+    func delay(tag: String) async -> Int? { await delayResult(tag: tag).ms }
+
+    /// Round trip through this outbound, or the engine's own error text ("dial tcp …: i/o timeout").
+    func delayResult(tag: String) async -> (ms: Int?, error: String?) {
         let url = "https://www.gstatic.com/generate_204".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
         await Self.delayLimiter.acquire()
-        let answer = try? await Self.delaySession.data(for: request("/proxies/\(tag)/delay?timeout=5000&url=\(url)"))
+        let answer: Result<(Data, URLResponse), Error>
+        do { answer = .success(try await Self.delaySession.data(for: request("/proxies/\(tag)/delay?timeout=5000&url=\(url)"))) }
+        catch { answer = .failure(error) }
         await Self.delayLimiter.release()
-        guard let (data, resp) = answer,
-              (resp as? HTTPURLResponse)?.statusCode == 200,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return obj["delay"] as? Int
+        switch answer {
+        case .failure(let e): return (nil, "запрос к движку: " + Self.describe(e))
+        case .success(let (data, resp)):
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            if code == 200, let d = obj?["delay"] as? Int { return (d, nil) }
+            let message = (obj?["message"] as? String).map { String($0.prefix(300)) } ?? "без текста"
+            return (nil, "HTTP \(code): \(message)")
+        }
     }
 }
 
@@ -203,38 +230,48 @@ enum ExitProbe {
         return s
     }
 
-    static func check(port: Int) async -> Result? {
+    static func check(port: Int) async -> Result? { await checkResult(port: port).result }
+
+    /// The IP and country, or why they are unknown.
+    static func checkResult(port: Int) async -> (result: Result?, error: String?) {
         let s = await session(port)
-        guard let (data, resp) = try? await s.data(from: URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await s.data(from: URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!) } catch { return (nil, ClashAPI.describe(error)) }
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else { return (nil, "HTTP \(code)") }
         var fields: [String: String] = [:]
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             let kv = line.split(separator: "=", maxSplits: 1)
             if kv.count == 2 { fields[String(kv[0])] = String(kv[1]) }
         }
-        guard let ip = fields["ip"] else { return nil }
-        return Result(ip: ip, country: fields["loc"] ?? "??")
+        guard let ip = fields["ip"] else { return (nil, "в ответе нет IP") }
+        return (Result(ip: ip, country: fields["loc"] ?? "??"), nil)
     }
 }
 
 // MARK: - Presets
 
 enum SitePresets {
+    /// The owner's order: the everyday foreign services first, «Белые списки» last.
     static let all: [(name: String, domains: [String])] = [
+        ("Telegram Web", ["web.telegram.org", "telegram.org", "t.me", "telegram.me", "telesco.pe", "cdn-telegram.org"]),
+        ("Instagram", ["instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net"]),
         ("YouTube", ["youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com", "youtube-nocookie.com", "youtubei.googleapis.com"]),
-        ("Госуслуги", ["gosuslugi.ru", "госуслуги.рф", "gu-st.ru", "esia.gosuslugi.ru"]),
-        ("Банки РФ", ["sberbank.ru", "online.sberbank.ru", "tbank.ru", "tinkoff.ru", "vtb.ru", "alfabank.ru", "gazprombank.ru"]),
-        ("Маркетплейсы РФ", ["ozon.ru", "wildberries.ru", "wb.ru", "avito.ru", "market.yandex.ru"]),
+        ("Higgsfield", ["higgsfield.ai"]),
+        ("Google Диск", ["drive.google.com", "docs.google.com", "drive.usercontent.google.com", "drive-thirdparty.googleusercontent.com"]),
         ("ChatGPT", ["chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com"]),
+        ("ElevenLabs", ["elevenlabs.io"]),
         // Claude apps, Claude Code from any folder, the web version.
         ("Claude", ["claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com"]),
-        ("Instagram", ["instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net"]),
-        ("Яндекс Диск", ["disk.yandex.ru", "disk.yandex.com", "disk.360.yandex.ru", "yadi.sk", "downloader.disk.yandex.ru", "cloud-api.yandex.net", "storage.yandex.net"]),
-        ("Google Диск", ["drive.google.com", "docs.google.com", "drive.usercontent.google.com", "drive-thirdparty.googleusercontent.com"]),
-        ("ElevenLabs", ["elevenlabs.io"]),
-        ("Telegram Web", ["web.telegram.org", "telegram.org", "t.me", "telegram.me", "telesco.pe", "cdn-telegram.org"]),
-        ("Higgsfield", ["higgsfield.ai"]),
+        // Russian sites that refuse foreign and VPN IPs: banks, state services, marketplaces, VK... (see RussianWhitelist).
+        // It replaces the former «Госуслуги», «Банки РФ», «Маркетплейсы РФ» and «Яндекс Диск» presets: a Russian
+        // service goes into RussianWhitelist, not into a preset of its own.
+        (RussianWhitelist.groupName, RussianWhitelist.domains),
     ]
+
+    /// Presets that open with «Напрямую» picked: Russian services that want the home IP. The rest open with the
+    /// first output.
+    static let direct: Set<String> = [RussianWhitelist.groupName]
 }
 
 
@@ -268,17 +305,117 @@ enum SubscriptionFetcher {
         FileManager.default.fileExists(atPath: "/Applications/Happ.app") || FileManager.default.fileExists(atPath: happPrefs.path)
     }
 
-    /// Happ's device ID on this Mac, so Lanes counts as the same device instead of taking another slot.
-    static func happHWID() -> String? {
-        guard let data = try? Data(contentsOf: happPrefs),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let id = plist["hwid"] as? String, !id.isEmpty, id.count <= 128 else { return nil }
-        return id
+    /// Why Happ's device ID could not be read. For the log: never carries the id itself.
+    enum HappIDFailure: Error {
+        case notInstalled
+        case fileMissing
+        case readFailed(NSError)
+        case parseFailed(NSError)
+        case notDictionary
+        case keyMissing
+        case notText
+        case empty
+        case tooLong(Int)
+
+        /// macOS refused the read (privacy protection of other apps' data), as opposed to a missing file or key.
+        var isPermission: Bool {
+            guard case .readFailed(let e) = self else { return false }
+            return HappIDFailure.permissionDenied(e)
+        }
+
+        static func permissionDenied(_ e: NSError) -> Bool {
+            if e.domain == NSCocoaErrorDomain && e.code == NSFileReadNoPermissionError { return true }
+            if e.domain == NSPOSIXErrorDomain && (e.code == Int(EPERM) || e.code == Int(EACCES)) { return true }
+            if let u = e.userInfo[NSUnderlyingErrorKey] as? NSError { return permissionDenied(u) }
+            return false
+        }
+
+        static func codes(_ e: NSError) -> String {
+            var s = "\(e.domain) \(e.code)"
+            if let u = e.userInfo[NSUnderlyingErrorKey] as? NSError { s += ", внутри \(u.domain) \(u.code)" }
+            return s
+        }
+
+        var logText: String {
+            switch self {
+            case .notInstalled: return "Happ не установлен (нет Happ.app в Программах и нет файла его настроек)"
+            case .fileMissing: return "Happ установлен, но файла его настроек нет (Happ ни разу не запускали или он хранит настройки в другом месте)"
+            case .readFailed(let e):
+                return "файл настроек Happ не прочитан: \(HappIDFailure.codes(e)) «\(e.localizedDescription)»"
+                    + (isPermission ? " — macOS не дала доступ к данным Happ (защита данных других приложений)" : "")
+            case .parseFailed(let e): return "файл настроек Happ прочитан, но не разобран как plist: \(HappIDFailure.codes(e))"
+            case .notDictionary: return "файл настроек Happ разобран, но это не словарь"
+            case .keyMissing: return "в настройках Happ нет ключа hwid (обновите подписку в самом Happ)"
+            case .notText: return "ключ hwid в настройках Happ есть, но это не строка"
+            case .empty: return "ключ hwid в настройках Happ пустой"
+            case .tooLong(let n): return "ключ hwid в настройках Happ слишком длинный (\(n) символов, допустимо до 128)"
+            }
+        }
     }
+
+    static var happAppInstalled: Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: "/Applications/Happ.app") || fm.fileExists(atPath: fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Happ.app").path)
+    }
+
+    /// Happ's device ID on this Mac, or exactly why it could not be read.
+    static func readHappHWID() -> Result<String, HappIDFailure> {
+        let data: Data
+        do { data = try Data(contentsOf: happPrefs) } catch {
+            let e = error as NSError
+            let missing = (e.domain == NSCocoaErrorDomain && e.code == NSFileReadNoSuchFileError)
+                || (e.domain == NSPOSIXErrorDomain && e.code == Int(ENOENT))
+                || ((e.userInfo[NSUnderlyingErrorKey] as? NSError).map { $0.domain == NSPOSIXErrorDomain && $0.code == Int(ENOENT) } ?? false)
+            if missing { return .failure(happAppInstalled ? .fileMissing : .notInstalled) }
+            return .failure(.readFailed(e))
+        }
+        let obj: Any
+        do { obj = try PropertyListSerialization.propertyList(from: data, format: nil) } catch { return .failure(.parseFailed(error as NSError)) }
+        guard let plist = obj as? [String: Any] else { return .failure(.notDictionary) }
+        guard let raw = plist["hwid"] else { return .failure(.keyMissing) }
+        guard let id = raw as? String else { return .failure(.notText) }
+        guard !id.isEmpty else { return .failure(.empty) }
+        guard id.count <= 128 else { return .failure(.tooLong(id.count)) }
+        return .success(id)
+    }
+
+    /// Happ's device ID on this Mac, so Lanes counts as the same device instead of taking another slot.
+    static func happHWID() -> String? { try? readHappHWID().get() }
 
     static let maxBody = 5_000_000
 
     static let happIDMissing = "Включено «Считаться тем же устройством, что Happ», но Lanes не смог прочитать идентификатор устройства у Happ. Откройте Happ и обновите в нём подписку, либо выключите этот переключатель (тогда Lanes займёт отдельное место среди устройств)."
+    static let happIDDenied = "Включено «Считаться тем же устройством, что Happ», но macOS не дала Lanes прочитать настройки Happ. Разрешите Lanes доступ к данным других приложений, когда macOS спросит (или в Системных настройках → Конфиденциальность и безопасность), либо выключите этот переключатель (тогда Lanes займёт отдельное место среди устройств)."
+
+    /// Header names worth noting in the log (values are not written, except short yes/no or numbers of x-hwid-*).
+    static let notedHeaders: Set<String> = ["profile-title", "subscription-userinfo", "profile-update-interval", "profile-web-page-url",
+                                            "support-url", "announce", "announce-url", "routing", "content-disposition", "hide-settings"]
+
+    /// "base64-список", "Xray JSON (3 конфигов)"… from the same checks Subscription.parse makes.
+    static func formatName(_ data: Data) -> String {
+        let text = Subscription.stripBOM(String(decoding: data, as: UTF8.self)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return "пустой ответ" }
+        if text.hasPrefix("{") || text.hasPrefix("["), let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) {
+            let n = (json as? [Any])?.count ?? 1
+            return "Xray JSON (конфигов: \(n))"
+        }
+        if let decoded = Subscription.decodeBase64(text), decoded.contains("://") { return "base64-список" }
+        if text.contains("://") { return "обычный список ссылок" }
+        if let p = Subscription.bodyProblem(text) { return p == Subscription.htmlProblem ? "веб-страница (HTML)" : p == Subscription.clashProblem ? "Clash YAML" : "другое" }
+        return "другое (не список и не JSON)"
+    }
+
+    /// Servers by protocol: "VLESS 5, Trojan 1".
+    static func protocolCounts(_ entries: [ShareLink]) -> String {
+        var counts: [String: Int] = [:], order: [String] = []
+        for e in entries {
+            let k: String
+            switch e { case .vless: k = "VLESS"; case .server(let s): k = s.kind.title }
+            if counts[k] == nil { order.append(k) }
+            counts[k, default: 0] += 1
+        }
+        return order.isEmpty ? "0" : order.map { "\($0) \(counts[$0]!)" }.joined(separator: ", ")
+    }
 
     /// What the panel says about the plan, from response headers.
     struct Meta {
@@ -305,12 +442,25 @@ enum SubscriptionFetcher {
         return m
     }
 
-    static func fetch(_ url: URL, sameAsHapp: Bool = true) async throws -> (Subscription.Result, Meta) {
+    /// `log(mark, text)` gets the Happ id lines always (when `sameAsHapp`) and, with `verbose`, the HTTP and parsing
+    /// details. Host only: never the URL, the body or the id.
+    static func fetch(_ url: URL, sameAsHapp: Bool = true, verbose: Bool = false,
+                      log: (@Sendable (String, String) -> Void)? = nil) async throws -> (Subscription.Result, Meta) {
+        let host = url.host ?? "?"
+        let started = Date()
+        func took() -> String { String(format: "%.2f с", Date().timeIntervalSince(started)) }
+        func sub(_ text: String) { if verbose { log?("SUB", "подписка с \(host): " + text) } }
         // Same HWID as Happ, or say why not: silently sending another id would take a second device slot.
         let hwid: String
         if sameAsHapp {
-            guard let h = happHWID() else { throw FetchError(errorDescription: happIDMissing) }
-            hwid = h
+            switch readHappHWID() {
+            case .success(let h):
+                log?("HAP", "идентификатор устройства Happ прочитан (длина \(h.count))")
+                hwid = h
+            case .failure(let why):
+                log?("HAP", "идентификатор устройства Happ не прочитан: \(why.logText)")
+                throw FetchError(errorDescription: why.isPermission ? happIDDenied : happIDMissing)
+            }
         } else {
             hwid = hardwareID
         }
@@ -324,7 +474,7 @@ enum SubscriptionFetcher {
         // Remnawave/Marzban-style panels with a device limit want these, like Happ and v2rayN send them.
         // As Happ, the panel sends the full Xray settings it gives Happ (chains, fragmentation); as v2rayN only
         // plain links, which some servers do not accept on their own.
-        r.setValue(sameAsHapp ? "Happ/5.3.0" : "v2rayN/7.10 Lanes/0.3", forHTTPHeaderField: "User-Agent")
+        r.setValue(sameAsHapp ? "Happ/5.3.0" : "v2rayN/7.10 Lanes/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1")", forHTTPHeaderField: "User-Agent")
         r.setValue(hwid, forHTTPHeaderField: "x-hwid")
         r.setValue("macOS", forHTTPHeaderField: "x-device-os")
         r.setValue("\(os.majorVersion).\(os.minorVersion)", forHTTPHeaderField: "x-ver-os")
@@ -335,15 +485,16 @@ enum SubscriptionFetcher {
         do {
             let (bytes, response) = try await session.bytes(for: r)
             resp = response
-            if response.expectedContentLength > Int64(maxBody) { throw tooBig }
+            if response.expectedContentLength > Int64(maxBody) { sub("ответ больше 5 МБ, загрузка прервана через \(took())"); throw tooBig }
             if (response as? HTTPURLResponse)?.statusCode == 200 {
                 data.reserveCapacity(Int(max(0, min(response.expectedContentLength, Int64(maxBody)))))
                 for try await b in bytes {
                     data.append(b)
-                    if data.count > maxBody { throw tooBig }
+                    if data.count > maxBody { sub("ответ больше 5 МБ, загрузка прервана через \(took())"); throw tooBig }
                 }
             }
         } catch let e as URLError {
+            sub("ошибка сети \(e.code.rawValue) «\(e.localizedDescription)» через \(took())")
             switch e.code {
             case .timedOut:
                 throw FetchError(errorDescription: "Сервер подписки не ответил. Проверьте интернет или файрвол.")
@@ -353,11 +504,36 @@ enum SubscriptionFetcher {
                 throw FetchError(errorDescription: "Подписка не загрузилась: \(e.localizedDescription)")
             }
         }
-        guard let http = resp as? HTTPURLResponse else { throw FetchError(errorDescription: "Сервер подписки не ответил") }
+        guard let http = resp as? HTTPURLResponse else { sub("ответ не HTTP, через \(took())"); throw FetchError(errorDescription: "Сервер подписки не ответил") }
+        if verbose {
+            let type = http.value(forHTTPHeaderField: "Content-Type").map { String($0.prefix(80)) } ?? "не указан"
+            let size = http.statusCode == 200 ? "\(data.count) байт" : "тело не читалось (заявлено \(http.expectedContentLength) байт)"
+            sub("HTTP \(http.statusCode), Content-Type: \(type), \(size), \(took()), представился как \(sameAsHapp ? "Happ" : "v2rayN")")
+            var names: [String] = []
+            for case let key as String in http.allHeaderFields.keys {
+                let k = key.lowercased()
+                if k.hasPrefix("x-hwid") {
+                    // Short flags and numbers only ("true", "3"); anything longer is named, not shown.
+                    let v = (http.allHeaderFields[key] as? String ?? "").trimmingCharacters(in: .whitespaces)
+                    let short = v.count <= 6 && v.allSatisfy { $0.isNumber || $0.isLetter }
+                    names.append(short ? "\(k)=\(v)" : k)
+                } else if notedHeaders.contains(k) || k.hasPrefix("profile-") || k.hasPrefix("subscription-") {
+                    names.append(k)
+                }
+            }
+            sub("заголовки: \(names.isEmpty ? "нет особых" : names.sorted().joined(separator: ", "))")
+        }
         guard http.statusCode == 200 else { throw FetchError(errorDescription: "Сервер подписки ответил кодом \(http.statusCode)") }
         var result = Subscription.parse(data)
+        if verbose {
+            var line = "формат: \(formatName(data)); серверов: \(protocolCounts(result.entries))"
+            line += result.skips.isEmpty ? "; пропущено: 0" : "; пропущено \(result.skips.count): \(result.skipSummary)"
+            if !result.notices.isEmpty { line += "; сообщений панели вместо серверов: \(result.notices.count)" }
+            if result.problem != nil && result.entries.isEmpty { line += "; ответ не похож на подписку" }
+            sub(line)
+        }
         func header(_ k: String) -> String? { http.value(forHTTPHeaderField: k)?.lowercased() }
-        if result.links.isEmpty {
+        if result.entries.isEmpty {
             if header("x-hwid-max-devices-reached") == "true" || result.notices.joined().lowercased().contains("лимит") {
                 throw FetchError(errorDescription: "VPN-сервис ответил: «превышено число устройств». \(sameAsHapp ? "Lanes уже представился тем же устройством, что Happ на этом Mac, значит, сам Happ здесь не числится среди устройств. Обновите подписку в Happ (это зарегистрирует Mac) или удалите другое устройство в боте." : "Lanes для него отдельное устройство. Включите «Считаться тем же устройством, что Happ» или удалите одно устройство в боте VPN-сервиса.") Через минуту загрузите подписку снова.")
             }

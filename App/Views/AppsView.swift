@@ -1,86 +1,231 @@
 import SwiftUI
 
 struct AppsView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @State private var query = ""
     @State private var filter = 0
+    @State private var statusFilter: StatusFilter = .all
+    @State private var sort: SortKey = .status
+    @State private var ascending = true
+    /// Measured width of the «Остальные приложения» label: the default-route picker under it is exactly as wide.
+    @State private var defaultLabelWidth: CGFloat = 150
+
+    enum SortKey { case name, status, traffic }
+
+    /// From this list width on, rows go in two columns side by side.
+    static let twoColumnWidth: CGFloat = 1060
+    static let statusWidth: CGFloat = 170
+    static let trafficWidth: CGFloat = 80
+    static let rowHeight: CGFloat = 46
+    /// Single column on a narrower window: the name stops growing here, so status and traffic stay near it.
+    static let singleNameMax: CGFloat = 420
+
+    /// One line of the list: an installed app, or a rule whose app is no longer in /Applications.
+    struct Item: Identifiable {
+        var id: String
+        var name: String
+        var sub: String
+        var path: String
+        var reason: String?
+        var current: RouteTarget?
+        var orphan: AppRoute?
+        var app: CatalogApp?
+    }
 
     var body: some View {
-        let assigned = Set(model.plan.apps.map(\.bundlePath))
-        let apps = model.catalog.filter { app in
-            (query.isEmpty || app.name.localizedCaseInsensitiveContains(query) || app.bundleID.localizedCaseInsensitiveContains(query))
-                && (filter == 0 || assigned.contains(app.url.path))
-        }
-        .sorted { (assigned.contains($0.url.path) ? 0 : 1, $0.name) < (assigned.contains($1.url.path) ? 0 : 1, $1.name) }
-        // Routes whose app is no longer in /Applications.
-        let orphans = model.plan.apps.filter { r in !model.catalog.contains { $0.url.path == r.bundlePath } }
+        let items = sorted(visibleItems)
 
         VStack(alignment: .leading, spacing: Theme.gap) {
-            ScreenHeader(title: "Приложения",
-                         trailing: AnyView(Button("Обновить список") { model.catalog = AppCatalog.scan() }.buttonStyle(OutlineButtonStyle())))
-            HStack(spacing: Theme.gap) {
-                ThemedField(label: "Поиск", text: $query, placeholder: "Название или bundle id").frame(maxWidth: 360)
+            // Shows only when there is an error to report.
+            ScreenHeader(title: "Приложения")
+            HStack(alignment: .bottom, spacing: Theme.gap) {
+                ThemedField(label: "Поиск", text: $query, placeholder: "Название или bundle id").frame(maxWidth: 320)
+                    .tourAnchor("apps.search")
                 VStack(alignment: .leading, spacing: 5) {
                     CapsLabel(text: "Показать", size: 9)
-                    Tabs(items: ["Все", "С правилом"], selection: $filter)
+                    Tabs(items: ["Все", "С правилом"], selection: $filter).frame(height: 30)
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 5) {
+                .tourAnchor("apps.show")
+                Spacer(minLength: Theme.gap)
+                Button(L("Обновить список")) { model.catalog = AppCatalog.scan() }
+                    .buttonStyle(OutlineButtonStyle())
+                    .help(L("Заново найти программы в /Applications, например только что установленные"))
+                    .tourAnchor("apps.rescan", onEdge: true)
+                VStack(alignment: .leading, spacing: 5) {
+                    // Caps labels start at the control's own edge (owner's rule).
                     CapsLabel(text: "Остальные приложения", size: 9)
-                    TargetMenu(current: model.plan.defaultTarget) { if let t = $0 { model.setDefault(t) } }
+                        .fixedSize()
+                        .background(GeometryReader { g in
+                            Color.clear
+                                .onAppear { defaultLabelWidth = g.size.width }
+                                .onChange(of: g.size.width) { _, w in defaultLabelWidth = w }
+                        })
+                    // As wide as the label above it, in either language; a long name truncates inside.
+                    // The field is 28 pt high: sit it on the 30 pt row's bottom, level with the button's bottom edge.
+                    TargetMenu(current: model.plan.defaultTarget, style: .field, width: defaultLabelWidth) { if let t = $0 { model.setDefault(t) } }
+                        .frame(height: 30, alignment: .bottom)
                 }
+                .tourAnchor("apps.default")
+                TourHelpButton(page: .apps).frame(height: 30)
             }
-            Card(padding: 0) {
-                HStack {
-                    CapsLabel(text: "Приложение", size: 9).frame(width: 300, alignment: .leading)
-                    CapsLabel(text: "Выход", size: 9).frame(width: 230, alignment: .leading)
-                    CapsLabel(text: "Сейчас", size: 9)
-                    Spacer()
-                }
-                .padding(.horizontal, 14).frame(height: 32)
-                .overlay(alignment: .bottom) { Divider1() }
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(orphans) { r in
-                            row(icon: r.bundlePath, name: r.displayName, sub: "Не найдено в /Applications", path: r.bundlePath, reason: nil,
-                                current: r.target, onPick: { model.setRoute(r.id, to: $0) })
+            GeometryReader { geo in
+                let two = geo.size.width >= Self.twoColumnWidth
+                let nameMax: CGFloat? = two ? nil : Self.singleNameMax
+                Card(padding: 0) {
+                    VStack(spacing: 0) {
+                        if two {
+                            HStack(spacing: 0) {
+                                header(nameMax: nil)
+                                Rectangle().fill(Theme.line).frame(width: 1, height: 18)
+                                header(nameMax: nil)
+                            }
+                            .frame(height: 32)
+                            .overlay(alignment: .bottom) { Divider1() }
+                        } else {
+                            header(nameMax: nameMax)
+                                .frame(height: 32)
+                                .overlay(alignment: .bottom) { Divider1() }
                         }
-                        ForEach(apps) { app in
-                            row(icon: app.url.path, name: app.name, sub: app.bundleID, path: app.url.path, reason: app.unsupportedReason,
-                                current: model.route(for: app)?.target, onPick: { model.assign(app, to: $0) })
+                        ScrollView {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: two ? 2 : 1), spacing: 0) {
+                                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                                    // Dividers only between rows: none under a row with nothing below it in its column.
+                                    row(item, nameMax: nameMax, divider: i + (two ? 2 : 1) < items.count)
+                                        // The divider between the two columns.
+                                        .overlay(alignment: .trailing) {
+                                            if two && i % 2 == 0 { Rectangle().fill(Theme.line).frame(width: 1) }
+                                        }
+                                }
+                            }
+                            if items.isEmpty { EmptyHint(text: "Ничего не найдено").padding(14) }
                         }
-                        if apps.isEmpty && orphans.isEmpty { EmptyHint(text: "Ничего не найдено").padding(14) }
                     }
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
             }
-            .frame(maxHeight: .infinity)
+        }
+        .tourAnchor("page.apps")
+    }
+
+    // MARK: Data
+
+    private var visibleItems: [Item] {
+        let assigned = Set(model.plan.apps.map(\.bundlePath))
+        // Routes whose app is no longer in /Applications.
+        let orphans = model.plan.apps.filter { r in !model.catalog.contains { $0.url.path == r.bundlePath } }
+            .map { r in Item(id: "route:" + r.id.uuidString, name: r.displayName, sub: "Не найдено в /Applications", path: r.bundlePath,
+                             reason: nil, current: r.target, orphan: r) }
+        let apps = model.catalog.filter { filter == 0 || assigned.contains($0.url.path) }
+            .map { a in Item(id: a.id, name: a.name, sub: a.bundleID, path: a.url.path, reason: a.unsupportedReason,
+                             current: model.route(for: a)?.target, app: a) }
+        return (orphans + apps).filter { item in
+            (query.isEmpty || item.name.localizedCaseInsensitiveContains(query) || item.sub.localizedCaseInsensitiveContains(query)
+                || (item.app?.bundleID.localizedCaseInsensitiveContains(query) ?? false))
+                && (statusFilter == .all || (item.reason == nil && statusFilter.matches(item.current)))
         }
     }
 
-    private func row(icon: String, name: String, sub: String, path: String, reason: String?, current: RouteTarget?, onPick: @escaping (RouteTarget?) -> Void) -> some View {
-        HStack(spacing: 10) {
-            AppIcon(path: icon, size: 24)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name).font(Theme.ui(12, .semibold)).lineLimit(1)
-                Text(reason ?? sub).font(reason == nil ? Theme.mono(10) : Theme.ui(10)).foregroundStyle(reason == nil ? Theme.text2 : Theme.warning).lineLimit(1)
+    /// Status order: outputs as on the VPN tab, then direct, block, default, unavailable.
+    private func statusRank(_ item: Item) -> Int {
+        if item.reason != nil { return 10_000 }
+        switch item.current {
+        case .exit(let id): return model.orderedExits.firstIndex { $0.id == id } ?? 9_000
+        case .direct: return 9_001
+        case .block: return 9_002
+        case nil: return 9_003
+        }
+    }
+
+    private func rate(_ item: Item) -> Double { model.appRates[item.path] ?? 0 }
+
+    private func sorted(_ items: [Item]) -> [Item] {
+        let byName = { (a: Item, b: Item) -> Bool in a.name.localizedStandardCompare(b.name) == .orderedAscending }
+        switch sort {
+        case .name:
+            return items.sorted { ascending ? byName($0, $1) : byName($1, $0) }
+        case .status:
+            let rank = Dictionary(items.map { ($0.id, statusRank($0)) }, uniquingKeysWith: { a, _ in a })
+            return items.sorted { a, b in
+                let ra = rank[a.id] ?? 0, rb = rank[b.id] ?? 0
+                if ra != rb { return ascending ? ra < rb : ra > rb }
+                return byName(a, b)
             }
-            .frame(width: 266, alignment: .leading)
+        case .traffic:
+            return items.sorted { a, b in
+                let ra = rate(a), rb = rate(b)
+                if ra != rb { return ascending ? ra < rb : ra > rb }
+                return byName(a, b)
+            }
+        }
+    }
+
+    private func pick(_ key: SortKey) {
+        if sort == key { ascending.toggle() } else {
+            sort = key
+            // Traffic starts with the busiest, names and statuses from the top.
+            ascending = key != .traffic
+        }
+    }
+
+    // MARK: Views
+
+    private func header(nameMax: CGFloat?) -> some View {
+        HStack(spacing: 10) {
+            SortHeader(title: "Приложение", active: sort == .name, ascending: ascending) { pick(.name) }
+                .padding(.leading, 34)
+                .frame(maxWidth: nameMax ?? .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                SortHeader(title: "Статус", active: sort == .status, ascending: ascending) { pick(.status) }
+                StatusFilterMenu(filter: $statusFilter, includeUnset: true, title: "Все", maxWidth: 90)
+            }
+            .frame(width: Self.statusWidth, alignment: .leading)
+            .tourAnchor("apps.statusHeader")
+            SortHeader(title: "Трафик", active: sort == .traffic, ascending: ascending) { pick(.traffic) }
+                .frame(width: Self.trafficWidth, alignment: .leading)
+            if nameMax != nil { Spacer(minLength: 0) }
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func row(_ item: Item, nameMax: CGFloat?, divider: Bool = true) -> some View {
+        HStack(spacing: 10) {
+            AppIcon(path: item.path, size: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).font(Theme.ui(12, .semibold)).lineLimit(1).truncationMode(.tail)
+                Text(item.reason.map(L) ?? L(item.sub))
+                    .font(item.reason == nil ? Theme.mono(10) : Theme.ui(10))
+                    .foregroundStyle(item.reason == nil ? Theme.text2 : Theme.warning)
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            .frame(maxWidth: nameMax.map { $0 - 34 } ?? .infinity, alignment: .leading)
+            .help(item.name + "\n" + (item.reason.map(L) ?? L(item.sub)))
             Group {
-                if reason == nil {
-                    TargetMenu(current: current, allowUnset: true, unsetLabel: "По умолчанию", onPick: onPick)
+                if item.reason == nil {
+                    TargetMenu(current: item.current, allowUnset: true, unsetLabel: "По умолчанию", maxLabelWidth: 118, style: .inline) { target in
+                        if let r = item.orphan { model.setRoute(r.id, to: target) }
+                        else if let a = item.app { model.assign(a, to: target) }
+                    }
                 } else {
-                    Text("недоступно").font(Theme.ui(11)).foregroundStyle(Theme.axis)
+                    Text(L("недоступно")).font(Theme.ui(11)).foregroundStyle(Theme.axis)
                 }
             }
-            .frame(width: 230, alignment: .leading)
-            if let rate = model.appRates[path], rate > 0 {
-                Text((rate / 1024).formatted(.number.precision(.fractionLength(0))) + " КБ/с").font(Theme.display(12)).foregroundStyle(Theme.accent)
-            } else {
-                Text("—").font(Theme.display(12)).foregroundStyle(Theme.axis)
+            .frame(width: Self.statusWidth, alignment: .leading)
+            .tourAnchor(item.reason == nil ? "apps.route" : nil)
+            Group {
+                let r = rate(item)
+                if r > 0 {
+                    Text(OverviewView.rate(r)).font(Theme.display(12)).foregroundStyle(Theme.accent).monospacedDigit()
+                } else {
+                    Text("—").font(Theme.display(12)).foregroundStyle(Theme.axis)
+                }
             }
-            Spacer()
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(width: Self.trafficWidth, alignment: .leading)
+            if nameMax != nil { Spacer(minLength: 0) }
         }
-        .padding(.horizontal, 14).frame(height: 46)
-        .overlay(alignment: .bottom) { Divider1() }
+        .padding(.horizontal, 14).frame(height: Self.rowHeight)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) { if divider { Divider1() } }
     }
 }
