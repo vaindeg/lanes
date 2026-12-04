@@ -151,18 +151,21 @@ struct SubscriptionInfo: Codable, Identifiable, Equatable {
     /// Last refresh attempt and failures in a row: a failing subscription is retried with back-off.
     var lastAttempt: Date?
     var failStreak: Int?
+    /// How often the panel asks to be refreshed (`profile-update-interval`), nil for the default hour.
+    var refreshEvery: TimeInterval?
 
     var used: Int64? {
         let u = Subscription.usedBytes(upload: upload, download: download)
         return u > 0 || total != nil ? u : nil
     }
-    /// When the next automatic refresh is due: hourly, or 5/15/30/60 min after failures.
+    /// When the next automatic refresh is due: as the panel asks (15 min to 24 h, hourly by default),
+    /// or 5/15/30/60 min after failures.
     var nextRefresh: Date {
         if let n = failStreak, n > 0 {
             let waits: [TimeInterval] = [300, 900, 1800, 3600]
             return (lastAttempt ?? .distantPast).addingTimeInterval(waits[min(n, waits.count) - 1])
         }
-        return (updatedAt ?? .distantPast).addingTimeInterval(3600)
+        return (updatedAt ?? .distantPast).addingTimeInterval(min(max(refreshEvery ?? 3600, 15 * 60), 24 * 3600))
     }
     var left: Int64? { guard let t = total, t > 0, let u = used else { return nil }; return max(0, t - u) }
     var host: String { URL(string: url)?.host ?? "подписка" }
@@ -959,7 +962,7 @@ final class AppModel {
         guard update("Добавлен сервер «\(exit.name)»", plan: { $0.exits.append(exit) }) else { throw PlanError(message: lastError ?? "Ошибка") }
         // Added by hand again: subscription refreshes may bring it back from now on.
         var ignored = ignoredServers
-        ignored.remove(Self.serverHash(link)); ignored.remove(Self.legacyServerHash(link))
+        ignored.subtract(link.ignoreHashes)
         ignoredServers = ignored
         scheduleCheck([exit.id])
     }
@@ -1026,17 +1029,17 @@ final class AppModel {
     /// The subscription whose last listing contains this exit's server (or that dropped it while it is still used), if any.
     func subscription(of exit: ExitProfile) -> SubscriptionInfo? {
         guard let l = exit.share else { return nil }
-        let h = Self.serverHash(l), old = Self.legacyServerHash(l)
-        return subscriptions.first { $0.servers?.contains(h) == true || $0.servers?.contains(old) == true }
-            ?? subscriptions.first { $0.retired?.contains(h) == true || $0.retired?.contains(old) == true }
+        let hs = Set(l.keyHashes)
+        return subscriptions.first { !hs.isDisjoint(with: $0.servers ?? []) }
+            ?? subscriptions.first { !hs.isDisjoint(with: $0.retired ?? []) }
     }
 
     /// The subscription no longer lists this server; it stays only because something uses it.
     func isRetired(_ exit: ExitProfile) -> Bool {
         guard let l = exit.share else { return false }
-        let h = Self.serverHash(l), old = Self.legacyServerHash(l)
-        if subscriptions.contains(where: { $0.servers?.contains(h) == true || $0.servers?.contains(old) == true }) { return false }
-        return subscriptions.contains { $0.retired?.contains(h) == true || $0.retired?.contains(old) == true }
+        let hs = Set(l.keyHashes)
+        if subscriptions.contains(where: { !hs.isDisjoint(with: $0.servers ?? []) }) { return false }
+        return subscriptions.contains { !hs.isDisjoint(with: $0.retired ?? []) }
     }
 
     /// Something points at this exit: an app or site rule, the default route, an auto group or a proxy hop.
@@ -1142,6 +1145,7 @@ final class AppModel {
         }
         sub.lastError = nil
         sub.failStreak = nil
+        sub.refreshEvery = result.updateInterval
         // Saved only once the exits are in the plan (below), so a refused update leaves the old listing.
         sub.servers = result.entries.map(Self.serverHash)
         // Hashes of exits that belong to other subscriptions: never taken over by this one.
@@ -1151,7 +1155,8 @@ final class AppModel {
         let existing = Set(plan.exits.compactMap { $0.share.map(key) })
         let listed = Set(result.entries.map(key))
         let ignored = ignoredServers
-        func isIgnored(_ l: ShareLink) -> Bool { ignored.contains(Self.serverHash(l)) || ignored.contains(Self.legacyServerHash(l)) }
+        // Deleted servers stay deleted when the panel rotates their address, SNI or short id (see ShareLink.ignoreHashes).
+        func isIgnored(_ l: ShareLink) -> Bool { !ignored.isDisjoint(with: l.ignoreHashes) }
         // Exits of this subscription whose server is no longer listed as is: candidates for an in-place update.
         // A new subscription has none (it must not take over manual exits or another account's). Only an existing one
         // saved before listings were kept (servers == nil) falls back to any exit no other subscription owns.
@@ -1160,9 +1165,9 @@ final class AppModel {
         let migrating = existed != nil && existed?.servers == nil
         var stale = plan.exits.filter { e in
             guard let l = e.share, !listed.contains(key(l)) else { return false }
-            let h = Self.serverHash(l), legacy = Self.legacyServerHash(l)
-            if let old = oldServers { return old.contains(h) || old.contains(legacy) }
-            return migrating && !others.contains(h) && !others.contains(legacy)
+            let hs = l.keyHashes
+            if let old = oldServers { return !old.isDisjoint(with: hs) }
+            return migrating && others.isDisjoint(with: hs)
         }
         var fresh: [ExitProfile] = []
         var changed: [(id: UUID, link: ShareLink)] = []
@@ -1172,7 +1177,8 @@ final class AppModel {
             let k = key(l)
             guard seen.insert(k).inserted, !existing.contains(k) else { dup += 1; continue }
             if isIgnored(l) { skippedDeleted += 1; continue }
-            if let i = stale.firstIndex(where: { $0.share?.name == l.name && $0.share?.host == l.host }) {
+            // Same server with a rotated address, SNI or short id updates in place instead of becoming a new exit.
+            if let i = Subscription.matchIndex(l, in: stale.map(\.share)) {
                 changed.append((stale[i].id, l))
                 stale.remove(at: i)
                 continue
@@ -1186,7 +1192,7 @@ final class AppModel {
         // were kept (migrating) cannot be attributed and are left alone.
         let dropped = oldServers == nil ? [] : stale.filter { e in
             guard let l = e.share else { return false }
-            return !others.contains(Self.serverHash(l)) && !others.contains(Self.legacyServerHash(l))
+            return others.isDisjoint(with: l.keyHashes)
         }
         let removed = dropped.filter { !exitInUse($0.id) }
         let kept = dropped.filter { exitInUse($0.id) }
@@ -1283,7 +1289,7 @@ final class AppModel {
         })
         if ok {
             gone.forEach { health[$0] = nil }
-            if let l = e.share { ignoredServers.insert(Self.serverHash(l)) }
+            if let l = e.share { ignoredServers.formUnion(l.ignoreHashes) }
         }
     }
 

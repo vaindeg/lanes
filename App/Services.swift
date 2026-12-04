@@ -540,7 +540,7 @@ enum SubscriptionFetcher {
             sub("заголовки: \(names.isEmpty ? "нет особых" : names.sorted().joined(separator: ", "))")
         }
         guard http.statusCode == 200 else { throw FetchError(errorDescription: "Сервер подписки ответил кодом \(http.statusCode)") }
-        var result = Subscription.parse(data)
+        var result = Subscription.parse(data, headers: http.allHeaderFields)
         if verbose {
             var line = "формат: \(formatName(data)); серверов: \(protocolCounts(result.entries))"
             line += result.skips.isEmpty ? "; пропущено: 0" : "; пропущено \(result.skips.count): \(result.skipSummary)"
