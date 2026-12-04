@@ -911,7 +911,7 @@ do {
         check(SystemDNS.tunnelAddresses.allSatisfy { sh.contains($0.replacingOccurrences(of: ".", with: "\\.")) }, "restore-common.sh knows every tunnel DNS address")
     }
     if let plist = NSDictionary(contentsOfFile: cwd + "/Daemon/app.lanes.engine.plist") {
-        check(plist["GroupName"] as? String == HelperPaths.engineGroup && plist["UserName"] == nil, "engine runs as root in group _lanes")
+        check(plist["GroupName"] as? String == HelperPaths.engineGroup && (plist["UserName"] as? String ?? "root") == "root", "engine runs as root in group _lanes")
     }
 
     // sing-box accepts it.
