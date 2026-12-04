@@ -24,8 +24,9 @@ rm -rf "$OUT"; mkdir -p "$STAGE"
 ditto build/Lanes.app "$STAGE/Lanes.app"
 sed "s/{VERSION}/$VER/" Tools/install-instructions.txt > "$STAGE/Как установить.txt"
 ZIP="$OUT/Lanes-$VER.zip"
-# No resource forks: the archive holds only Lanes.app and the instructions.
-(cd "$OUT" && ditto -c -k --norsrc --keepParent "Lanes $VER" "Lanes-$VER.zip")
+# No resource forks, extended attributes or ACLs: the archive holds only Lanes.app and the instructions,
+# nothing about the Mac it was built on.
+(cd "$OUT" && ditto -c -k --norsrc --noextattr --noacl --keepParent "Lanes $VER" "Lanes-$VER.zip")
 build/release-key sign "$ZIP" > "$ZIP.sig"
 echo "zip: $(du -h "$ZIP" | cut -f1), signed"
 
