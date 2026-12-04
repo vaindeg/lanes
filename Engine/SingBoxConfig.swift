@@ -362,7 +362,7 @@ enum SingBoxConfig {
     /// and moves to the fastest working one when it fails (or is 300 ms slower).
     static func groupOutbound(_ e: ExitProfile, members: [ExitProfile]) -> [String: Any] {
         ["type": "urltest", "tag": e.tag, "outbounds": members.map(\.tag),
-         "url": "https://www.gstatic.com/generate_204", "interval": "1m", "tolerance": 300,
+         "url": "https://www.gstatic.com/generate_204", "interval": "3m", "tolerance": 300,
          "idle_timeout": "30m", "interrupt_exist_connections": false]
     }
 

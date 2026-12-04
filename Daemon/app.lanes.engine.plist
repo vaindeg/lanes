@@ -4,6 +4,7 @@
 <dict>
     <key>Label</key><string>app.lanes.engine</string>
     <!-- Root (the TUN needs it) in its own group: pf lets this group out, not every root process. -->
+    <key>UserName</key><string>root</string>
     <key>GroupName</key><string>_lanes</string>
     <key>ProgramArguments</key>
     <array>
