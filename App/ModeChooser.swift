@@ -150,7 +150,7 @@ enum ModeSample {
         let now = Date()
         let servers: [(String, String, String)] = [
             (name("Нидерланды", "Netherlands", "荷兰"), "nl",
-             "vless://6f1b2c3d-1111-4a2b-9c3d-0123456789ab@nl1.example.net:443?security=reality&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sid=6ba85179e30d4fc2&sni=www.microsoft.com&fp=chrome&type=tcp&flow=xtls-rprx-vision"),
+             "vless://6f1b2c3d-1111-4a2b-9c3d-0123456789ab@nl1.example.net:443?security=reality&pbk=bGFuZXMtcHJldmlldy1zYW1wbGUta2V5LTAwMDAwMDA&sid=6ba85179e30d4fc2&sni=www.microsoft.com&fp=chrome&type=tcp&flow=xtls-rprx-vision"),
             (name("Германия", "Germany", "德国"), "de",
              "vless://6f1b2c3d-1111-4a2b-9c3d-0123456789ab@de1.example.net:443?security=tls&sni=de1.example.net&type=ws&path=%2F"),
             (name("Финляндия", "Finland", "芬兰"), "fi", "hysteria2://pass@fi1.example.net:443?sni=fi1.example.net"),
@@ -160,7 +160,7 @@ enum ModeSample {
             (try? ShareLink.parse(link)).map { ExitProfile(name: n, code: code, share: $0) }
         }
         var plan = RoutingPlan(exits: exits)
-        let ips = ["185.107.56.12", "91.198.174.40", "95.216.12.77", "104.244.42.65"]
+        let ips = ["203.0.113.12", "198.51.100.40", "192.0.2.77", "203.0.113.65"]   // documentation ranges (RFC 5737)
         let delays = [38, 52, 61, 118]
         for (i, e) in exits.enumerated() {
             m.health[e.id] = ExitHealth(delayMs: delays[i], ip: ips[i], country: servers[i].1.uppercased(), checkedAt: now)
