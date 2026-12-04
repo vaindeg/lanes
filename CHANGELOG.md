@@ -1,0 +1,40 @@
+# Changelog · История версий
+
+Lanes updates itself; this is what changed in each version. Files are on the [Releases](https://github.com/vaindeg/lanes-zero-leak/releases) page.
+Lanes обновляется сам; здесь — что менялось в каждой версии. Файлы — на странице [Releases](https://github.com/vaindeg/lanes-zero-leak/releases).
+
+## [0.7] — 2026-12-04
+
+- More reliable: Lanes no longer crashes on malformed links, and links the VPN couldn't start are fixed or refused when added.
+- Simple mode works with any number of servers; with no working server Lanes can still load your subscription.
+- With the kill switch off, a VPN that fails to start no longer cuts you off: Lanes goes direct and tells you why.
+- Fewer leaks: DNS for sites that go through a server now goes through it too; browsers' built-in secure DNS no longer bypasses your rules; site icons load through their server.
+- The kill switch lets only the VPN itself out, not every system process. Tailscale keeps working.
+- Captive portals in hotels and cafés open again.
+- Subscriptions: a server whose address changed is updated in place, servers you deleted stay deleted, and the provider's refresh interval is honoured.
+- Server checks use less data and pause on Personal Hotspot.
+- Interface: the tour starts with installing the service and adding a server, errors are shown in full, simple mode can manage servers and subscriptions, and insecure servers are flagged.
+
+## [0.6] — 2026-12-04
+
+- Updates from GitHub: Lanes checks for new versions, shows what changed and installs signed builds in one click.
+- A fuller Russian whitelist.
+- Translated tab bar.
+- Direct lookups ask for IPv4 only.
+
+## [0.5] — 2026-12-04
+
+- Two modes: Simple (one button and a whitelist) and Advanced (a route for every app and site).
+- First-launch onboarding and a guided tour.
+- More protocols: TUIC, AnyTLS, Hysteria v1, WireGuard, Shadowsocks plugins (obfs-local, v2ray-plugin).
+- Import of settings from earlier versions.
+- Interface in Russian, English and Chinese.
+
+## [0.4] — 2026-12-03
+
+- First public version: per-app and per-site routing for macOS through sing-box, with a pf kill switch.
+
+[0.7]: https://github.com/vaindeg/lanes-zero-leak/releases/tag/v0.7
+[0.6]: https://github.com/vaindeg/lanes-zero-leak/compare/v0.4...v0.6
+[0.5]: https://github.com/vaindeg/lanes-zero-leak/commit/d7ee871
+[0.4]: https://github.com/vaindeg/lanes-zero-leak/tree/v0.4

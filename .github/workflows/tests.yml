@@ -1,0 +1,37 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Swift version
+        run: swiftc --version
+
+      - name: Type-check the app
+        run: swiftc -typecheck -parse-as-library -target arm64-apple-macos14.0 Engine/*.swift App/*.swift App/Views/*.swift
+
+      - name: Type-check the root service
+        run: swiftc -typecheck -target arm64-apple-macos14.0 Engine/*.swift Helper/main.swift
+
+      - name: Engine tests
+        run: |
+          mkdir -p build
+          swiftc -target "$(uname -m)-apple-macos14.0" Engine/*.swift Tests/Engine/main.swift -o build/engine-tests
+          build/engine-tests
+
+      - name: Translation tests
+        run: |
+          swiftc -target "$(uname -m)-apple-macos14.0" App/L10n*.swift Tests/L10n/main.swift -o build/l10n-tests
+          build/l10n-tests

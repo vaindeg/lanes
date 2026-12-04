@@ -1,0 +1,20 @@
+name: Feature request · Идея
+description: Suggest an improvement · Предложить улучшение
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do · Что хочется сделать
+      description: The task or problem, in your own words · Задача или проблема своими словами
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work · Как это могло бы работать
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else · Что-нибудь ещё
+      description: Screenshots, examples from other apps · Скриншоты, примеры из других приложений
