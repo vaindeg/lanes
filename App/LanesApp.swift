@@ -834,20 +834,19 @@ private struct TargetPickerList: View {
                 Divider1()
             }
             if !model.plan.exits.isEmpty {
-                CapsLabel(text: "Серверы", size: 9).padding(.horizontal, 8)
+                // Auto groups first, under their own heading: at the end of a long server list they were out of sight.
+                let groups = model.orderedExits.filter(\.isGroup)
+                let servers = model.orderedExits.filter { !$0.isGroup }
                 ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(model.orderedExits) { e in
-                            let h = model.health[e.id]
-                            row(key: e.id.uuidString, selected: current == .exit(e.id), action: { onPick(.exit(e.id)) }) {
-                                ExitChip(exit: e, size: 22)
-                                Text(e.shownName).font(Theme.ui(12, .semibold)).lineLimit(1)
-                                Spacer(minLength: 8)
-                                StatusDot(tone: h?.tone ?? .neutral, glow: false)
-                                Text(L(h?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—"))
-                                    .font(Theme.display(11)).monospacedDigit().foregroundStyle(Theme.text2)
-                                    .frame(minWidth: 40, alignment: .trailing)
-                            }
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !groups.isEmpty {
+                            CapsLabel(text: "Авто-группы", size: 9).padding(.horizontal, 8).padding(.bottom, 4)
+                            ForEach(groups) { exitRow($0) }
+                        }
+                        if !servers.isEmpty {
+                            CapsLabel(text: "Серверы", size: 9).padding(.horizontal, 8).padding(.bottom, 4)
+                                .padding(.top, groups.isEmpty ? 0 : 8)
+                            ForEach(servers) { exitRow($0) }
                         }
                     }
                 }
@@ -866,6 +865,19 @@ private struct TargetPickerList: View {
         .background(Theme.panel)
         .presentationBackground(Theme.panel)
         .preferredColorScheme(.dark)
+    }
+
+    private func exitRow(_ e: ExitProfile) -> some View {
+        let h = model.health[e.id]
+        return row(key: e.id.uuidString, selected: current == .exit(e.id), action: { onPick(.exit(e.id)) }) {
+            ExitChip(exit: e, size: 22)
+            Text(e.shownName).font(Theme.ui(12, .semibold)).lineLimit(1)
+            Spacer(minLength: 8)
+            StatusDot(tone: h?.tone ?? .neutral, glow: false)
+            Text(L(h?.latencyText.replacingOccurrences(of: " (пинг)", with: "") ?? "—"))
+                .font(Theme.display(11)).monospacedDigit().foregroundStyle(Theme.text2)
+                .frame(minWidth: 40, alignment: .trailing)
+        }
     }
 
     private func row<Content: View>(key: String, selected: Bool, action: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {

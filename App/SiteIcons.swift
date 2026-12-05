@@ -490,6 +490,8 @@ struct BuiltInSiteMark {
         BuiltInSiteMark(names: ["Банки РФ", "Т-Банк", "Тинькофф", "T-Bank", "Tinkoff"],
                         domains: ["tbank.ru", "tinkoff.ru"],
                         draw: { AnyView(TBankMark(size: $0)) }),
+        BuiltInSiteMark(names: ["Stripe"], domains: ["stripe.com", "stripe.network", "stripecdn.com"],
+                        draw: { AnyView(StripeMark(size: $0)) }),
     ]
 
     static func match(_ site: SiteRoute) -> BuiltInSiteMark? {
@@ -554,5 +556,22 @@ struct TBankMark: View {
         .frame(width: size, height: size)
         .background(shape.fill(Theme.field))
         .overlay(shape.strokeBorder(Theme.lineStrong, lineWidth: 1))
+    }
+}
+
+/// Stripe-style mark: a white «S» on Stripe's indigo, on a rounded tile. Drawn here, so the group has its icon even
+/// before (or without) a favicon fetch through its route.
+struct StripeMark: View {
+    var size: CGFloat
+    static let indigo = Color(red: 0x63 / 255, green: 0x5B / 255, blue: 0xFF / 255)
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+        Text("S")
+            .font(.system(size: size * 0.66, weight: .heavy, design: .rounded))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(Self.indigo)
+            .clipShape(shape)
     }
 }

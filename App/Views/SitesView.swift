@@ -26,8 +26,10 @@ struct SitesView: View {
                     FlowLayout(spacing: 8) {
                         ForEach(available, id: \.name) { preset in
                             Button(L(preset.name)) {
+                                let group = SitePresets.viaGroup.contains(preset.name)
+                                    ? model.orderedExits.first(where: \.isGroup) : nil
                                 let target: RouteTarget = SitePresets.direct.contains(preset.name)
-                                    ? .direct : (model.plan.exits.first.map { .exit($0.id) } ?? .direct)
+                                    ? .direct : ((group ?? model.plan.exits.first).map { .exit($0.id) } ?? .direct)
                                 editing = SiteRoute(name: preset.name, domains: preset.domains, target: target)
                             }
                             .buttonStyle(OutlineButtonStyle(color: Theme.text))

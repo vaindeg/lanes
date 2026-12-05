@@ -280,6 +280,9 @@ enum SitePresets {
     /// Presets that open with «Напрямую» picked: Russian services that want the home IP. The rest open with the
     /// first output.
     static let direct: Set<String> = [RussianWhitelist.groupName]
+
+    /// Presets that open with the first auto group picked, when there is one: payments want a working, steady exit.
+    static let viaGroup: Set<String> = ["Stripe"]
 }
 
 
