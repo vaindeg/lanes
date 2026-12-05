@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Lanes</string>
-    <string name="tab_home">Главная</string>
+    <string name="tab_home">Обзор</string>
     <string name="tab_apps">Приложения</string>
     <string name="tab_sites">Сайты</string>
-    <string name="tab_servers">Серверы</string>
+    <string name="tab_servers">VPN</string>
     <string name="tab_settings">Настройки</string>
     <string name="status_off">Отключено</string>
     <string name="status_on">Защищено</string>

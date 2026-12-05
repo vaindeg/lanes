@@ -20,12 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Shield
+import app.lanes.android.ui.LanesIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,12 +50,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val label: Int, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Home(R.string.tab_home, Icons.Outlined.Shield),
-    Apps(R.string.tab_apps, Icons.Outlined.Apps),
-    Sites(R.string.tab_sites, Icons.Outlined.Language),
-    Servers(R.string.tab_servers, Icons.Outlined.Dns),
-    Settings(R.string.tab_settings, Icons.Outlined.Settings),
+private enum class Tab(val label: Int, val icon: app.lanes.android.ui.LineIcon) {
+    Home(R.string.tab_home, LanesIcons.Grid),
+    Apps(R.string.tab_apps, LanesIcons.Stack),
+    Sites(R.string.tab_sites, LanesIcons.Globe),
+    Servers(R.string.tab_servers, LanesIcons.ServerRack),
+    Settings(R.string.tab_settings, LanesIcons.Gear),
 }
 
 /** The macOS tab bar on phones; the same look as a rail on foldables and tablets. */
