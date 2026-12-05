@@ -5,9 +5,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +29,6 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,6 +42,9 @@ import app.lanes.android.ui.HomeScreen
 import app.lanes.android.ui.Lanes
 import app.lanes.android.ui.LanesTheme
 import app.lanes.android.ui.Oswald
+import app.lanes.android.ui.LanesRail
+import app.lanes.android.ui.LanesTabBar
+import app.lanes.android.ui.TabSpec
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,44 +63,35 @@ private enum class Tab(val label: Int, val icon: androidx.compose.ui.graphics.ve
     Settings(R.string.tab_settings, Icons.Outlined.Settings),
 }
 
-/** Bottom bar on phones, a rail on foldables and tablets: the system picks by window size. */
+/** The macOS tab bar on phones; the same look as a rail on foldables and tablets. */
 @Composable
 private fun LanesApp() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    // No pill behind the selected tab (no capsules in Lanes): the accent colour marks it.
-    val itemColors = NavigationSuiteDefaults.itemColors(
-        navigationBarItemColors = androidx.compose.material3.NavigationBarItemDefaults.colors(
-            selectedIconColor = Lanes.accent, selectedTextColor = Lanes.accent, indicatorColor = Color.Transparent,
-            unselectedIconColor = Lanes.text2, unselectedTextColor = Lanes.text2,
-        ),
-        navigationRailItemColors = androidx.compose.material3.NavigationRailItemDefaults.colors(
-            selectedIconColor = Lanes.accent, selectedTextColor = Lanes.accent, indicatorColor = Color.Transparent,
-            unselectedIconColor = Lanes.text2, unselectedTextColor = Lanes.text2,
-        ),
-    )
-    NavigationSuiteScaffold(
-        navigationSuiteItems = {
-            Tab.entries.forEachIndexed { i, t ->
-                item(
-                    selected = tab == i,
-                    onClick = { tab = i },
-                    icon = { Icon(t.icon, null) },
-                    label = { Text(stringResource(t.label), maxLines = 1) },
-                    colors = itemColors,
-                )
-            }
-        },
-        containerColor = Lanes.bg,
-    ) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("LANES", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = Oswald), color = Lanes.text)
-            }
-            Box(Modifier.weight(1f)) {
-                when (Tab.entries[tab]) {
-                    Tab.Home -> HomeScreen()
-                    else -> Soon()
+    val tabs = Tab.entries.map { TabSpec(stringResource(it.label), it.icon) }
+    BoxWithConstraints(Modifier.fillMaxSize().background(Lanes.bg)) {
+        val wide = maxWidth >= 600.dp
+        val content = @Composable { m: Modifier ->
+            Column(m) {
+                Row(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("LANES", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = Oswald), color = Lanes.text)
                 }
+                Box(Modifier.weight(1f)) {
+                    when (Tab.entries[tab]) {
+                        Tab.Home -> HomeScreen()
+                        else -> Soon()
+                    }
+                }
+            }
+        }
+        if (wide) {
+            Row(Modifier.fillMaxSize()) {
+                LanesRail(tabs, tab) { tab = it }
+                content(Modifier.weight(1f).fillMaxHeight().navigationBarsPadding())
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                content(Modifier.weight(1f).fillMaxWidth())
+                LanesTabBar(tabs, tab) { tab = it }
             }
         }
     }
