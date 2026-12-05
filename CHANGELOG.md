@@ -3,6 +3,10 @@
 Lanes updates itself; this is what changed in each version. Files are on the [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases) page.
 Lanes обновляется сам; здесь — что менялось в каждой версии. Файлы — на странице [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases).
 
+## Unreleased
+
+- A new version shows sooner: besides launch and every six hours, Lanes checks when you open the menu or the window and when the Mac wakes, if the last check is over half an hour old.
+
 ## [0.8] — 2026-12-05
 
 - Lanes lives in the menu bar: close the window and it leaves the Dock, while the VPN, kill switch, subscription refresh and server checks keep working. The window opens from the menu bar or by launching Lanes again.

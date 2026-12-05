@@ -5,7 +5,8 @@ import Observation
 
 // MARK: - Updates from GitHub Releases
 //
-// Lanes asks GitHub for the latest release of its repository at launch and every few hours. A release carries
+// Lanes asks GitHub for the latest release of its repository at launch, every few hours, and when the menu or a
+// window opens or the Mac wakes, if the last check is over half an hour old. A release carries
 // Lanes-<version>.zip (Lanes.app, maybe inside a folder) and Lanes-<version>.zip.sig: the zip's Ed25519 signature
 // made with the owner's key (Tools/release-key.swift). An update is installed only when that signature checks
 // against the public key below and the app inside is Lanes of exactly the announced, newer version: a hijacked
@@ -39,6 +40,8 @@ final class Updater {
     /// Ed25519 public key of the release signer (raw 32 bytes, base64).
     nonisolated static let publicKey = "F7YpCDf1LvYnLfGGl75U2CW3gzlqv72PIFP4kHYlW6Q="
     static let checkEvery: TimeInterval = 6 * 3600
+    /// Opening the menu or a window, or waking the Mac, checks again once the last check is this old.
+    static let staleAfter: TimeInterval = 30 * 60
     private static let snoozeKey = "updateSnoozed"      // "<version>|<unix time>"
     private static let feedKey = "updateFeed"           // test override of the release URL (signature still required)
     static let justUpdatedKey = "updateJustInstalled"   // the version installed by the last update, shown once
@@ -61,6 +64,7 @@ final class Updater {
     var helperInstalled: () -> Bool = { false }
 
     private var loop: Task<Void, Never>?
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     /// "Update" as a verb for a new version. The table's «Обновить» means "Refresh" elsewhere in the app.
     static var updateWord: String { Lang.isEN ? "Update" : (Lang.isZH ? "更新" : "Обновить") }
@@ -88,6 +92,25 @@ final class Updater {
                 try? await Task.sleep(for: .seconds(Self.checkEvery))
             }
         }
+        // A new version shows soon after it is out: when the user opens the menu bar menu or the window (any Lanes
+        // window becoming key) and when the Mac wakes (after a pause, so the network is back first).
+        let app = NotificationCenter.default
+        observers.append((app, app.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkIfStale() }
+        }))
+        let ws = NSWorkspace.shared.notificationCenter
+        observers.append((ws, ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(15))
+                self?.checkIfStale()
+            }
+        }))
+    }
+
+    /// Checks unless the last check is recent. Before the first check at launch there is nothing to do: it is coming.
+    func checkIfStale() {
+        guard let last = lastCheck, Date().timeIntervalSince(last) >= Self.staleAfter else { return }
+        Task { await check(manual: false) }
     }
 
     /// The user has read «what's new»: not shown again for this version.
