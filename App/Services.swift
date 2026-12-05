@@ -269,6 +269,8 @@ enum SitePresets {
         ("ElevenLabs", ["elevenlabs.io"]),
         // Claude apps, Claude Code from any folder, the web version.
         ("Claude", ["claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com"]),
+        // Stripe: the dashboard, checkout and payment pages, its scripts and card fields, and Link.
+        ("Stripe", ["stripe.com", "stripe.network", "stripecdn.com", "link.com"]),
         // Russian sites that refuse foreign and VPN IPs: banks, state services, marketplaces, VK... (see RussianWhitelist).
         // It replaces the former «Госуслуги», «Банки РФ», «Маркетплейсы РФ» and «Яндекс Диск» presets: a Russian
         // service goes into RussianWhitelist, not into a preset of its own.
