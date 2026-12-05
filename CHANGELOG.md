@@ -3,6 +3,12 @@
 Lanes updates itself; this is what changed in each version. Files are on the [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases) page.
 Lanes обновляется сам; здесь — что менялось в каждой версии. Файлы — на странице [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases).
 
+## [0.8.3] — 2026-12-06
+
+- Route any program, not only apps in /Applications: «Add program» takes any app, program file or folder, and programs that go online (command-line tools, scripts, apps elsewhere) show up in Apps on their own, with their path and traffic.
+- The Android emulator is listed in Apps, so it can get its own route.
+- Traffic shows for every app, not only apps with a rule.
+
 ## [0.8.2] — 2026-12-06
 
 - Stripe in quick add: one click adds the dashboard, checkout and payment pages, card fields and Link as one site group, with its own icon. It opens with your first auto group picked.
@@ -55,6 +61,7 @@ Lanes обновляется сам; здесь — что менялось в �
 
 - First public version: per-app and per-site routing for macOS through sing-box, with a pf kill switch.
 
+[0.8.3]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.8.3
 [0.8.2]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.8.2
 [0.8.1]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.8.1
 [0.8]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.8
