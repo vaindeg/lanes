@@ -3,6 +3,11 @@
 Lanes updates itself; this is what changed in each version. Files are on the [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases) page.
 Lanes обновляется сам; здесь — что менялось в каждой версии. Файлы — на странице [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases).
 
+## [0.8.2] — 2026-12-06
+
+- Stripe in quick add: one click adds the dashboard, checkout and payment pages, card fields and Link as one site group, with its own icon. It opens with your first auto group picked.
+- The route picker for apps and sites shows auto groups first, under their own heading; before, they sat at the end of the server list, out of sight.
+
 ## [0.8.1] — 2026-12-05
 
 - A new version shows sooner: besides launch and every six hours, Lanes checks when you open the menu or the window and when the Mac wakes, if the last check is over half an hour old.
@@ -50,6 +55,7 @@ Lanes обновляется сам; здесь — что менялось в �
 
 - First public version: per-app and per-site routing for macOS through sing-box, with a pf kill switch.
 
+[0.8.2]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.8.2
 [0.8.1]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.8.1
 [0.8]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.8
 [0.7]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.7
