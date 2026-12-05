@@ -3,7 +3,7 @@
 #   Tools/release.sh <version> [notes.md]
 # The notes may hold [ru], [en] and [zh] sections; Lanes shows the one for its interface language.
 # A line «[critical]» marks a must-have update: Lanes shows it in warning colours and «Later» does not hide it.
-# Needs: a clean git tree, the signing key in this Mac's keychain (Tools/release-key.swift keygen), gh logged in.
+# Needs: the engine source tarball (see below), a clean git tree, the signing key in this Mac's keychain (Tools/release-key.swift keygen), gh logged in.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VER="${1:-}"; NOTES="${2:-}"
@@ -11,6 +11,18 @@ VER="${1:-}"; NOTES="${2:-}"
 [[ -z "$(git status --porcelain)" ]] || { echo "Сначала закоммитьте изменения"; exit 1; }
 [[ -z "$NOTES" || -f "$NOTES" ]] || { echo "Нет файла $NOTES"; exit 1; }
 git rev-parse "v$VER" >/dev/null 2>&1 && { echo "Тег v$VER уже есть"; exit 1; }
+
+# The engine is GPL-3.0: every release carries its full source (patched tree, vendor/, build notes). Kept in
+# build/engine-src; when missing, taken from an earlier release that carries the same engine version.
+ENGINE_VER=$(Vendor/sing-box version | awk 'NR==1{print $3}')
+SRC="build/engine-src/sing-box-$ENGINE_VER-src.tar.gz"
+if [[ ! -f "$SRC" ]]; then
+  mkdir -p build/engine-src
+  for t in $(gh release list --limit 20 --json tagName -q '.[].tagName'); do
+    gh release download "$t" -p "$(basename "$SRC")" -D build/engine-src 2>/dev/null && break
+  done
+fi
+[[ -f "$SRC" ]] || { echo "Нет исходника движка $SRC: соберите его по Vendor/README-sing-box.md"; exit 1; }
 
 PB=/usr/libexec/PlistBuddy
 $PB -c "Set :CFBundleShortVersionString $VER" App/Info.plist
@@ -46,8 +58,8 @@ $RELEASE_TRAILER}"
 git tag "v$VER"
 git push -q origin main "v$VER"
 if [[ -n "$NOTES" ]]; then
-  gh release create "v$VER" "$ZIP" "$ZIP.sig" "$DMG" --title "Lanes $VER" --notes-file "$NOTES"
+  gh release create "v$VER" "$ZIP" "$ZIP.sig" "$DMG" "$SRC" --title "Lanes $VER" --notes-file "$NOTES"
 else
-  gh release create "v$VER" "$ZIP" "$ZIP.sig" "$DMG" --title "Lanes $VER" --notes ""
+  gh release create "v$VER" "$ZIP" "$ZIP.sig" "$DMG" "$SRC" --title "Lanes $VER" --notes ""
 fi
 echo "Готово: Lanes $VER опубликована."
