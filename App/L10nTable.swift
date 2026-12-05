@@ -117,6 +117,9 @@ enum L10nTable {
         ("15М", "15M"),
         ("1Ч", "1H"),
         // MARK: Apps
+        ("Добавить программу", "Add program"),
+        ("Любая программа, файл или папка: например консольная утилита, скрипт или приложение не из /Applications", "Any program, file or folder: a command-line tool, a script, or an app outside /Applications"),
+        ("Выберите приложение, программу или папку", "Choose an app, a program or a folder"),
         ("Обновить список", "Refresh list"),
         ("Поиск", "Search"),
         ("Название или bundle id", "Name or bundle id"),

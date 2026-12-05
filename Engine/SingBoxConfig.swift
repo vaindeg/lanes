@@ -349,12 +349,15 @@ enum SingBoxConfig {
         return out
     }
 
-    /// Matches the app binary and every helper inside its bundle (Chrome does its networking in a helper).
+    /// Matches the app binary and every helper inside its bundle (Chrome does its networking in a helper), or
+    /// everything in a folder. A rule for a single program file (a command-line tool, an interpreter) matches it exactly.
     static func processRegex(_ bundlePath: String) -> String {
         var p = bundlePath
         while p.hasSuffix("/") { p.removeLast() }
         // Go RE2 syntax: escape only its metacharacters.
         let escaped = p.map { #"\.+*?()|[]{}^$"#.contains($0) ? "\\\($0)" : String($0) }.joined()
+        var dir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: p, isDirectory: &dir), !dir.boolValue { return "^" + escaped + "$" }
         return "^" + escaped + "/"
     }
 

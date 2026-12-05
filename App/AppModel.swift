@@ -237,6 +237,9 @@ final class AppModel {
     var traffic: [TrafficPoint] = []
     var liveConnections = 0
     var appRates: [String: Double] = [:]
+    /// Programs the engine saw going online that are neither in the app folders nor under a rule (command-line tools,
+    /// interpreters, apps elsewhere on disk), by path, with when they were last seen. Listed in «Приложения».
+    var seenPrograms: [String: Date] = [:]
     /// Through exits (direct excluded), bytes per second: what comes in and what goes out.
     var downRate: Double = 0
     var upRate: Double = 0
@@ -1830,9 +1833,17 @@ final class AppModel {
         var info: [String: ConnSample] = [:]
         let measuring = dt > 0.5 && lastEngineTotals != nil
 
+        let catalogPaths = catalog.map(\.url.path)
+        let own = Bundle.main.bundlePath
         func appFor(_ path: String?) -> String? {
             guard let path else { return nil }
-            return plan.apps.first(where: { path.hasPrefix($0.bundlePath + "/") })?.bundlePath
+            if let r = plan.apps.first(where: { path == $0.bundlePath || path.hasPrefix($0.bundlePath + "/") }) { return r.bundlePath }
+            if let c = catalogPaths.first(where: { path.hasPrefix($0 + "/") }) { return c }
+            // Anything else: the app bundle it lives in, or the program file itself.
+            if path.hasPrefix(own + "/") { return nil }
+            let key = path.range(of: ".app/").map { String(path[..<$0.lowerBound]) + ".app" } ?? path
+            seenPrograms[key] = Date()
+            return key
         }
         func add(tag: String, app: String?, du: UInt64, dd: UInt64) {
             let rate = Double(du &+ dd) / dt

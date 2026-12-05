@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct AppsView: View {
     @Environment(AppModel.self) var model
@@ -50,6 +51,9 @@ struct AppsView: View {
                 }
                 .tourAnchor("apps.show")
                 Spacer(minLength: Theme.gap)
+                Button(L("Добавить программу"), action: addProgram)
+                    .buttonStyle(OutlineButtonStyle())
+                    .help(L("Любая программа, файл или папка: например консольная утилита, скрипт или приложение не из /Applications"))
                 Button(action: rescan) {
                     HStack(spacing: 6) {
                         if scanning { ProgressView().controlSize(.mini) }
@@ -133,18 +137,53 @@ struct AppsView: View {
         }
     }
 
+    /// Any app, program file or folder: it gets a rule on the current default route, then a route of its own below.
+    private func addProgram() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.prompt = L("Добавить")
+        panel.message = L("Выберите приложение, программу или папку")
+        guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return }
+        let app = url.pathExtension == "app" ? AppCatalog.describe(url) : nil
+        let entry = app ?? CatalogApp(bundleID: url.path, name: url.lastPathComponent, url: url)
+        if model.route(for: entry) == nil { model.assign(entry, to: model.plan.defaultTarget) }
+        query = entry.name
+        filter = 0
+    }
+
+    /// Where a program lives, short: ~ for the home folder.
+    static func shortPath(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+
     // MARK: Data
 
     private var visibleItems: [Item] {
         let assigned = Set(model.plan.apps.map(\.bundlePath))
         // Routes whose app is no longer in /Applications.
+        // Rules outside the app folders: a program added by hand (shown with its path), or an app that is gone.
         let orphans = model.plan.apps.filter { r in !model.catalog.contains { $0.url.path == r.bundlePath } }
-            .map { r in Item(id: "route:" + r.id.uuidString, name: r.displayName, sub: "Не найдено в /Applications", path: r.bundlePath,
-                             reason: nil, current: r.target, orphan: r) }
+            .map { r in Item(id: "route:" + r.id.uuidString, name: r.displayName,
+                             sub: FileManager.default.fileExists(atPath: r.bundlePath) ? Self.shortPath(r.bundlePath) : "Не найдено в /Applications",
+                             path: r.bundlePath, reason: nil, current: r.target, orphan: r) }
         let apps = model.catalog.filter { filter == 0 || assigned.contains($0.url.path) }
             .map { a in Item(id: a.id, name: a.name, sub: a.bundleID, path: a.url.path, reason: a.unsupportedReason,
                              current: model.route(for: a)?.target, app: a) }
-        return (orphans + apps).filter { item in
+        // Programs seen going online that are in neither list: they can get a route right here.
+        let catalogPaths = Set(model.catalog.map(\.url.path))
+        let seen = filter == 1 ? [] : model.seenPrograms.keys
+            .filter { !assigned.contains($0) && !catalogPaths.contains($0) }
+            .map { path -> Item in
+                let url = URL(fileURLWithPath: path)
+                let a = (url.pathExtension == "app" ? AppCatalog.describe(url) : nil)
+                    ?? CatalogApp(bundleID: path, name: url.lastPathComponent, url: url)
+                return Item(id: "seen:" + path, name: a.name, sub: Self.shortPath(path), path: path, reason: nil, current: nil, app: a)
+            }
+        return (orphans + apps + seen).filter { item in
             (query.isEmpty || item.name.localizedCaseInsensitiveContains(query) || item.sub.localizedCaseInsensitiveContains(query)
                 || (item.app?.bundleID.localizedCaseInsensitiveContains(query) ?? false))
                 && (statusFilter == .all || (item.reason == nil && statusFilter.matches(item.current)))
