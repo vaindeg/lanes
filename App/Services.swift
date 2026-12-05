@@ -36,7 +36,27 @@ enum AppCatalog {
                 result.append(app)
             }
         }
+        result += tools().filter { !seen.contains($0.bundleID) }
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Programs that are not app bundles but do their own networking, listed so they can get a route too. Their rule
+    /// covers the whole folder: the Android emulator connects from qemu-system-* inside it.
+    static func tools() -> [CatalogApp] {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        var sdks = [home + "/Library/Android/sdk", "/opt/homebrew/share/android-commandlinetools", "/usr/local/share/android-commandlinetools"]
+        for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+            if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { sdks.insert(v, at: 0) }
+        }
+        var out: [CatalogApp] = []
+        for sdk in sdks {
+            let dir = URL(fileURLWithPath: sdk).appendingPathComponent("emulator")
+            guard fm.fileExists(atPath: dir.appendingPathComponent("emulator").path) else { continue }
+            out.append(CatalogApp(bundleID: "com.google.android.emulator", name: "Android Emulator", url: dir.resolvingSymlinksInPath()))
+            break
+        }
+        return out
     }
 
     static func describe(_ url: URL) -> CatalogApp? {
