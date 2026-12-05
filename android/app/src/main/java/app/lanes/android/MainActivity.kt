@@ -3,7 +3,10 @@ package app.lanes.android
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,7 +42,8 @@ import app.lanes.android.ui.Oswald
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Light status and navigation icons: Lanes is always dark.
+        enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent { LanesTheme { LanesApp() } }
     }
 }
@@ -56,6 +60,17 @@ private enum class Tab(val label: Int, val icon: androidx.compose.ui.graphics.ve
 @Composable
 private fun LanesApp() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // No pill behind the selected tab (no capsules in Lanes): the accent colour marks it.
+    val itemColors = NavigationSuiteDefaults.itemColors(
+        navigationBarItemColors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+            selectedIconColor = Lanes.accent, selectedTextColor = Lanes.accent, indicatorColor = Color.Transparent,
+            unselectedIconColor = Lanes.text2, unselectedTextColor = Lanes.text2,
+        ),
+        navigationRailItemColors = androidx.compose.material3.NavigationRailItemDefaults.colors(
+            selectedIconColor = Lanes.accent, selectedTextColor = Lanes.accent, indicatorColor = Color.Transparent,
+            unselectedIconColor = Lanes.text2, unselectedTextColor = Lanes.text2,
+        ),
+    )
     NavigationSuiteScaffold(
         navigationSuiteItems = {
             Tab.entries.forEachIndexed { i, t ->
@@ -64,6 +79,7 @@ private fun LanesApp() {
                     onClick = { tab = i },
                     icon = { Icon(t.icon, null) },
                     label = { Text(stringResource(t.label), maxLines = 1) },
+                    colors = itemColors,
                 )
             }
         },
