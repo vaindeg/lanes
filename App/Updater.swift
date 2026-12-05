@@ -23,6 +23,8 @@ final class Updater {
         var zip: URL
         var signature: URL
         var size: Int
+        /// The notes carry a «[critical]» line: a security or must-have fix, shown louder and never snoozed.
+        var critical = false
     }
 
     enum Phase: Equatable {
@@ -40,6 +42,7 @@ final class Updater {
     private static let snoozeKey = "updateSnoozed"      // "<version>|<unix time>"
     private static let feedKey = "updateFeed"           // test override of the release URL (signature still required)
     static let justUpdatedKey = "updateJustInstalled"   // the version installed by the last update, shown once
+    private static let seenKey = "whatsNewSeen"         // the last version whose «what's new» the user has seen
 
     private(set) var available: Release?
     private(set) var phase: Phase = .idle
@@ -50,6 +53,9 @@ final class Updater {
     private(set) var snoozed = false
     /// The version just installed by an update, for a one-time "updated" notice.
     var justUpdated: String?
+    /// This version, when its «what's new» is still to be shown: after any update, by the button or by hand (a new
+    /// Lanes.dmg over the old one). Cleared once the user has read it.
+    private(set) var whatsNew: String?
 
     /// Whether the root service is installed: decides if the update also reinstalls it.
     var helperInstalled: () -> Bool = { false }
@@ -63,8 +69,13 @@ final class Updater {
 
     init(preview: Bool = false) {
         guard !preview else { return }
-        justUpdated = UserDefaults.standard.string(forKey: Self.justUpdatedKey)
-        if justUpdated != nil { UserDefaults.standard.removeObject(forKey: Self.justUpdatedKey) }
+        let d = UserDefaults.standard
+        justUpdated = d.string(forKey: Self.justUpdatedKey)
+        if justUpdated != nil { d.removeObject(forKey: Self.justUpdatedKey) }
+        // A first install has nothing to compare with: it only remembers the version.
+        let seen = d.string(forKey: Self.seenKey)
+        if seen == nil && justUpdated == nil { d.set(Self.current, forKey: Self.seenKey) }
+        if justUpdated != nil || seen.map({ Self.isNewer(Self.current, than: $0) }) == true { whatsNew = Self.current }
         try? FileManager.default.removeItem(at: Self.workDir)
     }
 
@@ -79,10 +90,32 @@ final class Updater {
         }
     }
 
-    func setPreview(_ release: Release?, phase: Phase = .idle) {
+    /// The user has read «what's new»: not shown again for this version.
+    func whatsNewSeen() {
+        whatsNew = nil
+        UserDefaults.standard.set(Self.current, forKey: Self.seenKey)
+    }
+
+    /// This version's notes, put into the app by Tools/release.sh: readable offline, after any kind of update.
+    static var bundledNotes: String {
+        if let previewNotes { return notes(previewNotes) }
+        guard let url = Bundle.main.url(forResource: "WhatsNew", withExtension: "txt"),
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+        return notes(text)
+    }
+
+    static func isCritical(_ body: String) -> Bool {
+        body.components(separatedBy: .newlines).contains { $0.trimmingCharacters(in: .whitespaces).lowercased() == "[critical]" }
+    }
+
+    func setPreview(_ release: Release?, phase: Phase = .idle, whatsNew: String? = nil) {
         available = release
         self.phase = phase
+        self.whatsNew = whatsNew
     }
+
+    /// Screenshots and previews: notes to show instead of the bundled ones.
+    static var previewNotes: String?
 
     // MARK: Check
 
@@ -96,7 +129,7 @@ final class Updater {
             let found = try await Self.fetchLatest()
             lastCheck = Date()
             if let r = found, Self.isNewer(r.version, than: Self.current) {
-                if available?.version != r.version { snoozed = Self.isSnoozed(r.version) }
+                if available?.version != r.version { snoozed = !r.critical && Self.isSnoozed(r.version) }
                 available = r
             } else {
                 available = nil
@@ -110,7 +143,7 @@ final class Updater {
 
     /// "Позже": the notice goes away for a day; the corner keeps the quiet reminder.
     func snooze() {
-        guard let v = available?.version else { return }
+        guard let v = available?.version, available?.critical != true else { return }
         snoozed = true
         UserDefaults.standard.set("\(v)|\(Int(Date().timeIntervalSince1970))", forKey: Self.snoozeKey)
     }
@@ -129,6 +162,7 @@ final class Updater {
         for line in body.components(separatedBy: .newlines) {
             let t = line.trimmingCharacters(in: .whitespaces).lowercased()
             if ["[ru]", "[en]", "[zh]"].contains(t) { current = String(t.dropFirst().dropLast()); continue }
+            if t == "[critical]" { continue }
             sections[current, default: []].append(line)
         }
         let pick = sections[Lang.current] ?? sections["ru"] ?? sections["all"] ?? []
@@ -188,7 +222,7 @@ final class Updater {
         guard let zip = r.assets.first(where: { $0.name == name }),
               let sig = r.assets.first(where: { $0.name == name + ".sig" }) else { return nil }
         return Release(version: version, notes: r.body ?? "", zip: zip.browser_download_url,
-                       signature: sig.browser_download_url, size: zip.size)
+                       signature: sig.browser_download_url, size: zip.size, critical: isCritical(r.body ?? ""))
     }
 
     // MARK: Install

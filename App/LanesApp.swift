@@ -3,6 +3,7 @@ import AppKit
 
 @main
 struct LanesApp: App {
+    @NSApplicationDelegateAdaptor(LanesAppDelegate.self) private var appDelegate
     @State private var model: AppModel
 
     init() {
@@ -22,6 +23,9 @@ struct LanesApp: App {
                 .environment(model)
                 .frame(minWidth: 1000, minHeight: 850)
                 .preferredColorScheme(.dark)
+                // The Dock icon comes and goes with this window; Lanes itself stays in the menu bar.
+                .onAppear { _ = MainWindow.didAppear() }
+                .onDisappear { MainWindow.didDisappear() }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1180, height: 880)
@@ -463,6 +467,7 @@ struct KillSwitchToggle: View {
 
 struct MenuBarLabel: View {
     @Environment(AppModel.self) var model
+    @Environment(\.openWindow) private var openWindow
     var body: some View {
         HStack(spacing: 3) {
             switch model.protection {
@@ -472,9 +477,15 @@ struct MenuBarLabel: View {
             }
             // The number of app rules; the simple mode has none, so it shows just the mark.
             if model.protectionOK && !model.isSimple { Text("\(model.plan.apps.count)") }
+            // A new version: an arrow next to the mark (hidden for a day after «Позже», never for a critical one).
+            if let r = model.updater.available, r.critical || !model.updater.snoozed {
+                Image(systemName: r.critical ? "exclamationmark.arrow.circlepath" : "arrow.down.circle")
+            }
         }
         // Always on screen, so it notices protection turning on/off from anywhere.
         .tracksProtectionClock()
+        // Always alive, so it is the one that opens the main window when Lanes is reopened from Finder or Spotlight.
+        .onReceive(NotificationCenter.default.publisher(for: MainWindow.openRequest)) { _ in openWindow(id: "main") }
     }
 }
 
@@ -496,8 +507,8 @@ struct MenuBarView: View {
                 }
                 Spacer()
                 Button {
+                    MainWindow.show()
                     openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
                 } label: {
                     HStack(spacing: 4) {
                         Text(L("Открыть Lanes")).font(Theme.ui(10, .semibold))
@@ -509,7 +520,12 @@ struct MenuBarView: View {
                 .buttonStyle(.plain)
                 .help(L("Открыть окно Lanes"))
             }
-            PowerHero(size: 60, compact: true)
+            // A new version sits right of the status, where it can't be missed.
+            HStack(alignment: .center, spacing: 8) {
+                PowerHero(size: 60, compact: true)
+                MenuUpdateBadge()
+            }
+            .animation(.easeInOut(duration: 0.25), value: model.updater.available)
             ComponentStrip()
             trafficBlock
             KillSwitchToggle()

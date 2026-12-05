@@ -70,10 +70,10 @@ struct TabBarUpdate: View {
                 ProgressView().controlSize(.small).tint(Theme.accent)
             case .failed:
                 Button(L("Повторить")) { Task { await u.install() } }
-                    .buttonStyle(CornerPillStyle(color: Theme.warning))
+                    .buttonStyle(SmallButtonStyle(color: Theme.warning))
             case .idle, .checking:
                 Button(Updater.updateWord) { Task { await u.install() } }
-                    .buttonStyle(CornerPillStyle(color: Theme.accent))
+                    .buttonStyle(SmallButtonStyle(color: Theme.accent))
                     .help(text ? "" : line(u).replacingOccurrences(of: "\n", with: " "))
             }
         }
@@ -96,30 +96,24 @@ struct TabBarUpdate: View {
     }
 }
 
-/// Small outlined capsule in the tab bar corner.
-private struct CornerPillStyle: ButtonStyle {
+/// The small outlined button of every update place (tab bar corner, notices, menu bar), cut like the menu's CHECK
+/// button: radius 5, faint fill, thin border.
+struct SmallButtonStyle: ButtonStyle {
     var color: Color
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Theme.ui(9.5, .bold)).tracking(0.9).textCase(.uppercase)
+            .font(Theme.ui(9, .semibold)).tracking(1).textCase(.uppercase)
             .foregroundStyle(configuration.isPressed ? Theme.onAccent : color)
             .lineLimit(1).fixedSize()
-            .padding(.horizontal, 10).frame(height: 24)
-            // The border is a filled ring (outer capsule, inner capsule 1 pt in): a stroked capsule renders with
-            // stray ticks at its round ends.
-            .background {
-                ZStack {
-                    Capsule().fill(color.opacity(0.7))
-                    Capsule().fill(Theme.panel).padding(1)
-                    Capsule().fill(configuration.isPressed ? color : color.opacity(0.1)).padding(1)
-                }
-            }
-            .contentShape(Capsule())
+            .padding(.horizontal, 8).frame(height: 22)
+            .background(configuration.isPressed ? color : color.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(color.opacity(0.35), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 5))
     }
 }
 
 /// Thin ring that fills with the download.
-private struct UpdateRing: View {
+struct UpdateRing: View {
     var value: Double
     var body: some View {
         ZStack {
@@ -140,53 +134,53 @@ struct UpdateCard: View {
 
     var body: some View {
         let u = model.updater
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 22)).foregroundStyle(Theme.accent)
-                    .shadow(color: Theme.accent.opacity(0.5), radius: 6)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("Вышла Lanes \(u.available?.version ?? "")"))
-                        .font(Theme.ui(13, .semibold)).foregroundStyle(Theme.text)
-                    Text(L("У вас \(Updater.current)"))
-                        .font(Theme.ui(11)).foregroundStyle(Theme.text2)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(L("Вышла Lanes \(u.available?.version ?? "")"))
+                    .font(Theme.ui(13, .semibold)).foregroundStyle(Theme.text)
+                if u.available?.critical == true { CriticalTag() }
                 Spacer(minLength: 0)
             }
             let notes = Updater.notes(u.available?.notes ?? "")
             if !notes.isEmpty {
                 ScrollView {
                     Text(verbatim: notes)
-                        .font(Theme.ui(11.5)).foregroundStyle(Theme.text.opacity(0.85))
+                        .font(Theme.ui(11.5)).foregroundStyle(Theme.text2)
                         .lineSpacing(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
                 }
-                .frame(maxHeight: compact ? 96 : 220)
+                .frame(maxHeight: compact ? 110 : 220)
                 .fixedSize(horizontal: false, vertical: true)
             }
             if case .failed(let message) = u.phase {
                 Text(verbatim: message).font(Theme.ui(11)).foregroundStyle(Theme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(L("Lanes скачает новую версию с GitHub, проверит подпись разработчика и перезапустится. Если обновилась служба, macOS попросит пароль."))
-                .font(Theme.ui(10.5)).foregroundStyle(Theme.text2).lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
+            HStack(spacing: 14) {
                 Spacer(minLength: 0)
-                Button(L("Позже")) { u.snooze(); dismiss() }
-                    .buttonStyle(OutlineButtonStyle())
+                Button { u.snooze(); dismiss() } label: {
+                    Text(L("Позже")).font(Theme.ui(9, .semibold)).tracking(1).textCase(.uppercase)
+                        .foregroundStyle(Theme.text2).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 Button {
                     Task { await u.install() }
                 } label: {
-                    HStack(spacing: 6) {
-                        if busy(u) { ProgressView().controlSize(.mini).tint(Theme.onAccent) }
+                    HStack(spacing: 5) {
+                        if busy(u) {
+                            ProgressView().controlSize(.mini).tint(Theme.accent).frame(width: 11, height: 11)
+                        } else {
+                            Image(systemName: "arrow.down").font(.system(size: 9, weight: .bold))
+                        }
                         Text(busy(u) ? L("Обновление…") : Updater.updateWord)
                     }
                 }
-                .buttonStyle(PrimaryButtonStyle())
+                .buttonStyle(SmallButtonStyle(color: u.available?.critical == true ? Theme.warning : Theme.accent))
                 .disabled(busy(u))
+                .help(L("Lanes скачает новую версию с GitHub, проверит подпись разработчика и перезапустится. Если обновилась служба, macOS попросит пароль."))
             }
+            .padding(.top, 2)
         }
     }
 
@@ -211,10 +205,7 @@ struct UpdateNotice: View {
                 UpdateCard(compact: true) { withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { closed = true } }
                     .padding(16)
                     .frame(width: 340)
-                    .background(Theme.panel, in: RoundedRectangle(cornerRadius: Theme.cardRadius + 2))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius + 2).strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.5), radius: 24, y: 8)
-                    .shadow(color: Theme.accent.opacity(0.12), radius: 30)
+                    .quietPanel()
                     .overlay(alignment: .topTrailing) {
                         Button { withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { closed = true } } label: {
                             Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.text2)
@@ -234,37 +225,132 @@ struct UpdateNotice: View {
     }
 }
 
-/// One-time note after the app was updated: slides in, stays a few seconds, goes.
+/// After any update (the button or a new Lanes.dmg by hand): what changed in this version. Stays until read.
+/// Without notes in the app (a build from source) it is a short «updated» line that goes by itself.
 struct UpdatedNotice: View {
     @Environment(AppModel.self) var model
     @State private var visible = false
 
     var body: some View {
+        let notes = Updater.bundledNotes
         ZStack(alignment: .bottomTrailing) {
-            if visible, let v = model.updater.justUpdated {
-                HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 16)).foregroundStyle(Theme.accent)
-                    Text(L("Lanes обновлён до \(v)")).font(Theme.ui(12, .semibold)).foregroundStyle(Theme.text)
+            if visible, let v = model.updater.whatsNew {
+                Group {
+                    if notes.isEmpty { short(v) } else { card(v, notes) }
                 }
-                .padding(.horizontal, 16).frame(height: 44)
-                .background(Theme.panel, in: RoundedRectangle(cornerRadius: Theme.cardRadius + 2))
-                .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius + 2).strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1))
-                .shadow(color: .black.opacity(0.5), radius: 20, y: 6)
+                .quietPanel()
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .padding(.trailing, Theme.gap + 6)
         .padding(.bottom, TourTabBarLayout.height + 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        .allowsHitTesting(false)
         .task {
-            guard model.updater.justUpdated != nil else { return }
+            guard model.updater.whatsNew != nil else { return }
             try? await Task.sleep(for: .seconds(3.2))   // after the splash
             withAnimation(.spring(response: 0.5, dampingFraction: 0.88)) { visible = true }
+            guard notes.isEmpty else { return }
             try? await Task.sleep(for: .seconds(5))
-            withAnimation(.easeInOut(duration: 0.4)) { visible = false }
-            model.updater.justUpdated = nil
+            close()
         }
+    }
+
+    private func short(_ v: String) -> some View {
+        Text(L("Lanes обновлён до \(v)")).font(Theme.ui(12, .semibold)).foregroundStyle(Theme.text)
+            .padding(.horizontal, 16).frame(height: 42)
+            .allowsHitTesting(false)
+    }
+
+    private func card(_ v: String, _ notes: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L("Lanes обновлён до \(v)")).font(Theme.ui(13, .semibold)).foregroundStyle(Theme.text)
+            ScrollView {
+                Text(verbatim: notes)
+                    .font(Theme.ui(11.5)).foregroundStyle(Theme.text2)
+                    .lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(maxHeight: 260)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer(minLength: 0)
+                Button(L("Понятно")) { close() }.buttonStyle(SmallButtonStyle(color: Theme.accent))
+            }
+            .padding(.top, 2)
+        }
+        .padding(16)
+        .frame(width: 340)
+    }
+
+    private func close() {
+        withAnimation(.easeInOut(duration: 0.3)) { visible = false }
+        model.updater.whatsNewSeen()
+    }
+}
+
+/// The menu bar's corner, right of the status: one small button cut like CHECK, orange for a critical update.
+struct MenuUpdateBadge: View {
+    @Environment(AppModel.self) var model
+
+    var body: some View {
+        let u = model.updater
+        if let r = u.available {
+            let tint: Color = { if case .failed = u.phase { return Theme.warning }; return r.critical ? Theme.warning : Theme.accent }()
+            Button {
+                switch u.phase {
+                case .downloading, .installing: break
+                default: Task { await u.install() }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    switch u.phase {
+                    case .downloading(let p):
+                        UpdateRing(value: p).frame(width: 11, height: 11)
+                        Text(verbatim: "\(Int(p * 100))%").monospacedDigit()
+                    case .installing:
+                        ProgressView().controlSize(.mini).tint(tint).frame(width: 11, height: 11)
+                        Text(L("Установка…"))
+                    case .failed:
+                        Image(systemName: "arrow.clockwise").font(.system(size: 9, weight: .bold))
+                        Text(L("Повторить"))
+                    case .idle, .checking:
+                        Image(systemName: "arrow.down").font(.system(size: 9, weight: .bold))
+                        Text(Updater.updateWord)
+                    }
+                }
+                .font(Theme.ui(9, .semibold)).tracking(1).textCase(.uppercase)
+                .foregroundStyle(tint)
+                .lineLimit(1).fixedSize()
+                .padding(.horizontal, 8).frame(height: 22)
+                .background(tint.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(tint.opacity(0.35), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            // The version and what is new sit in the tooltip: the button stays short beside the status word.
+            .help("Lanes \(r.version)" + (Updater.notes(r.notes).isEmpty ? "" : "\n\n" + Updater.notes(r.notes)))
+            .transition(.opacity)
+        }
+    }
+}
+
+/// «Важное» next to a critical version.
+struct CriticalTag: View {
+    var body: some View {
+        Text(L("Важное")).font(Theme.ui(9, .semibold)).tracking(1).textCase(.uppercase).foregroundStyle(Theme.warning)
+            .padding(.horizontal, 6).frame(height: 18)
+            .background(Theme.warning.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.warning.opacity(0.35), lineWidth: 1))
+    }
+}
+
+extension View {
+    /// A floating card: the panel, a hairline and one soft shadow.
+    func quietPanel() -> some View {
+        background(Theme.panel, in: RoundedRectangle(cornerRadius: Theme.cardRadius + 2))
+            .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius + 2).strokeBorder(Theme.line, lineWidth: 1))
+            .shadow(color: .black.opacity(0.45), radius: 20, y: 6)
     }
 }
 

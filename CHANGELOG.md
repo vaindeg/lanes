@@ -3,12 +3,17 @@
 Lanes updates itself; this is what changed in each version. Files are on the [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases) page.
 Lanes обновляется сам; здесь — что менялось в каждой версии. Файлы — на странице [Releases](https://github.com/vaindeg/lanes-zero-leak-router/releases).
 
-## Unreleased
+## [0.8] — 2026-12-05
 
+- Lanes lives in the menu bar: close the window and it leaves the Dock, while the VPN, kill switch, subscription refresh and server checks keep working. The window opens from the menu bar or by launching Lanes again.
+- Open at login: Lanes starts quietly in the menu bar, with no window. On by default, switched off in Settings → Startup.
+- The menu bar announces a new version next to the status, with its own Update button and an arrow by the icon. Critical updates (a «[critical]» line in the notes) show in orange and «Later» does not hide them.
+- After any update Lanes shows what changed: the release notes now travel inside the app.
 - First launch: pick the interface language (Russian, English, Chinese) on the same screen as the mode.
 - Menu bar: the simple mode's auto group shows the group mark instead of a flag.
 - Every release also carries Lanes.dmg: the README download button gets it in one click.
 - Updates come from the renamed repository, vaindeg/lanes-zero-leak-router; the old addresses redirect.
+- Design: update buttons, notices and tags share one small, neatly rounded button style.
 
 ## [0.7] — 2026-12-04
 
@@ -41,6 +46,7 @@ Lanes обновляется сам; здесь — что менялось в �
 
 - First public version: per-app and per-site routing for macOS through sing-box, with a pf kill switch.
 
+[0.8]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.8
 [0.7]: https://github.com/vaindeg/lanes-zero-leak-router/releases/tag/v0.7
 [0.6]: https://github.com/vaindeg/lanes-zero-leak-router/compare/v0.4...v0.6
 [0.5]: https://github.com/vaindeg/lanes-zero-leak-router/commit/d7ee871

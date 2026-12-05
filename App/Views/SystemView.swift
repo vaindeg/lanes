@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 
 /// «Настройки»: what an ordinary user needs on top, service details for debugging folded away at the bottom.
 struct SystemView: View {
@@ -22,6 +23,7 @@ struct SystemView: View {
                     }
                     vpnCard.tourAnchor("settings.vpn", radius: Theme.cardRadius)
                     UpdateSettingsCard()
+                    LoginItemCard()
                     tourCard.tourAnchor("settings.tour", radius: Theme.cardRadius)
                     // Only with the service: before it there is no kill switch to lift.
                     if model.helperInstalled {
@@ -283,6 +285,45 @@ struct SystemView: View {
         let parts = s.trimmingCharacters(in: .whitespaces).split(separator: ".")
         guard parts.count == 4, parts.allSatisfy({ UInt8($0) != nil }) else { return nil }
         return s
+    }
+}
+
+/// «Запуск»: Lanes opens with the Mac, quietly, in the menu bar.
+struct LoginItemCard: View {
+    @Environment(AppModel.self) var model
+    @State private var on = LoginItem.enabled
+    @State private var needsApproval = LoginItem.needsApproval
+
+    var body: some View {
+        Card(title: "Запуск") {
+            SwitchRow(title: L("Открывать вместе с Mac"),
+                      note: L("При входе в систему Lanes тихо запускается в строке меню, без окна и без значка в Dock. Окно открывается из строки меню."),
+                      isOn: Binding(get: { on || needsApproval }, set: { set($0) }))
+            if needsApproval {
+                HStack(spacing: 10) {
+                    Text(L("macOS ждёт вашего разрешения: Системные настройки → Основные → Объекты входа."))
+                        .font(Theme.ui(11)).foregroundStyle(Theme.text2).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button(L("Открыть Объекты входа")) { SMAppService.openSystemSettingsLoginItems() }
+                        .buttonStyle(OutlineButtonStyle())
+                }
+            }
+        }
+        .onAppear(perform: refresh)
+        // The user may allow or remove Lanes in System Settings meanwhile.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+    }
+
+    private func refresh() {
+        on = LoginItem.enabled
+        needsApproval = LoginItem.needsApproval
+    }
+
+    private func set(_ value: Bool) {
+        if !LoginItem.set(value) {
+            model.lastError = L(value ? "Не получилось включить запуск вместе с Mac" : "Не получилось выключить запуск вместе с Mac")
+        }
+        refresh()
     }
 }
 
