@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lanes</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_apps">Apps</string>
+    <string name="tab_sites">Sites</string>
+    <string name="tab_servers">Servers</string>
+    <string name="tab_settings">Settings</string>
+    <string name="status_off">Off</string>
+    <string name="status_on">Protected</string>
+    <string name="status_connecting">Connecting</string>
+    <string name="tap_to_connect">Tap to connect</string>
+    <string name="no_servers">No servers yet</string>
+    <string name="add_subscription">Add a subscription</string>
+    <string name="route_main">Main route</string>
+    <string name="route_direct">Direct</string>
+    <string name="kill_switch">Kill switch</string>
+    <string name="kill_switch_note">Turn on «Always-on VPN» and «Block connections without VPN» for Lanes in the system VPN settings.</string>
+    <string name="open_vpn_settings">Open VPN settings</string>
+    <string name="soon">Coming in the next versions</string>
+    <string name="now">Now</string>
+    <string name="last_hour">Last hour</string>
+    <string name="power">Connect or disconnect</string>
+</resources>

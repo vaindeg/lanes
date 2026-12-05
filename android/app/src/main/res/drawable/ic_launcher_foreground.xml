@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Lanes mark: three nodes and the route between them. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#2EE6B6" android:strokeWidth="2.5" android:strokeLineCap="round"
+        android:pathData="M42,50 L62,40 M42,50 L58,68" />
+    <path android:strokeColor="#2EE6B6" android:strokeWidth="3"
+        android:pathData="M42,50 m-7,0 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0 M62,40 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0 M58,68 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+</vector>

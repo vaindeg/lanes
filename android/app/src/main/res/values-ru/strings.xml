@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lanes</string>
+    <string name="tab_home">Главная</string>
+    <string name="tab_apps">Приложения</string>
+    <string name="tab_sites">Сайты</string>
+    <string name="tab_servers">Серверы</string>
+    <string name="tab_settings">Настройки</string>
+    <string name="status_off">Отключено</string>
+    <string name="status_on">Защищено</string>
+    <string name="status_connecting">Подключение</string>
+    <string name="tap_to_connect">Нажмите, чтобы подключиться</string>
+    <string name="no_servers">Серверов пока нет</string>
+    <string name="add_subscription">Добавить подписку</string>
+    <string name="route_main">Основной маршрут</string>
+    <string name="route_direct">Напрямую</string>
+    <string name="kill_switch">Kill switch</string>
+    <string name="kill_switch_note">Включите для Lanes «Постоянная VPN» и «Блокировать подключения без VPN» в системных настройках VPN.</string>
+    <string name="open_vpn_settings">Открыть настройки VPN</string>
+    <string name="soon">Появится в следующих версиях</string>
+    <string name="now">Сейчас</string>
+    <string name="last_hour">За час</string>
+    <string name="power">Подключить или отключить</string>
+</resources>

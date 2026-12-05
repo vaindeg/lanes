@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lanes</string>
+    <string name="tab_home">主页</string>
+    <string name="tab_apps">应用</string>
+    <string name="tab_sites">网站</string>
+    <string name="tab_servers">服务器</string>
+    <string name="tab_settings">设置</string>
+    <string name="status_off">已断开</string>
+    <string name="status_on">已保护</string>
+    <string name="status_connecting">正在连接</string>
+    <string name="tap_to_connect">点击连接</string>
+    <string name="no_servers">还没有服务器</string>
+    <string name="add_subscription">添加订阅</string>
+    <string name="route_main">主路由</string>
+    <string name="route_direct">直连</string>
+    <string name="kill_switch">Kill switch</string>
+    <string name="kill_switch_note">请在系统 VPN 设置中为 Lanes 开启“始终开启的 VPN”和“屏蔽未使用 VPN 的连接”。</string>
+    <string name="open_vpn_settings">打开 VPN 设置</string>
+    <string name="soon">将在后续版本中推出</string>
+    <string name="now">当前</string>
+    <string name="last_hour">最近一小时</string>
+    <string name="power">连接或断开</string>
+</resources>
